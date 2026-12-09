@@ -1,0 +1,1583 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 16 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isOptionalIsoDate(val) {
+      return val is string && (val.size() == 0 || (val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$')));
+    }
+
+    function isValidBoundedIdList(arr, maxLen) {
+      return arr is list &&
+             arr.size() <= maxLen &&
+             (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 128)) &&
+             (arr.size() <= 1 || (arr[arr.size() - 1] is string && arr[arr.size() - 1].size() >= 1 && arr[arr.size() - 1].size() <= 128));
+    }
+
+    // ===== WORKSPACE & RBAC HELPERS =====
+
+    function isWorkspaceOwner(wsId) {
+      return isSignedIn() &&
+             isValidId(wsId) &&
+             exists(/databases/$(database)/documents/workspaces/$(wsId)) &&
+             get(/databases/$(database)/documents/workspaces/$(wsId)).data.ownerUid == request.auth.uid;
+    }
+
+    function memberPath(wsId, uid) {
+      return /databases/$(database)/documents/workspaces/$(wsId)/members/$(uid);
+    }
+
+    function hasMemberDoc(wsId, uid) {
+      return isValidId(wsId) && exists(memberPath(wsId, uid));
+    }
+
+    function isActiveWorkspaceMember(wsId) {
+      return isSignedIn() &&
+             hasMemberDoc(wsId, request.auth.uid) &&
+             get(memberPath(wsId, request.auth.uid)).data.status == 'APPROVED';
+    }
+
+    function isPendingWorkspaceMember(wsId) {
+      return isSignedIn() &&
+             hasMemberDoc(wsId, request.auth.uid) &&
+             get(memberPath(wsId, request.auth.uid)).data.status == 'PENDING';
+    }
+
+    function isWorkspaceManager(wsId) {
+      return isActiveWorkspaceMember(wsId) &&
+             get(memberPath(wsId, request.auth.uid)).data.role in ['SUPERUSER', 'MANAGER'];
+    }
+
+    function isPlatformSuperAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() == 'rhsingh411@gmail.com';
+    }
+
+    function hasApprovedManagerAccess(uid) {
+      return isValidId(uid) &&
+             exists(/databases/$(database)/documents/managerAccessRequests/$(uid)) &&
+             get(/databases/$(database)/documents/managerAccessRequests/$(uid)).data.status == 'APPROVED';
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string &&
+             emailKey.size() >= 3 &&
+             emailKey.size() <= 200 &&
+             emailKey.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function hasActivePreApproval(wsId, targetRole, approverUid) {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             exists(/databases/$(database)/documents/workspacePreApprovals/$(request.auth.token.email.lower())) &&
+             get(/databases/$(database)/documents/workspacePreApprovals/$(request.auth.token.email.lower())).data.workspaceId == wsId &&
+             get(/databases/$(database)/documents/workspacePreApprovals/$(request.auth.token.email.lower())).data.active == true &&
+             get(/databases/$(database)/documents/workspacePreApprovals/$(request.auth.token.email.lower())).data.assignedRole == targetRole &&
+             get(/databases/$(database)/documents/workspacePreApprovals/$(request.auth.token.email.lower())).data.createdByUid == approverUid;
+    }
+
+    function isAutoApproveWorkspace(wsId) {
+      return isValidId(wsId) &&
+             exists(/databases/$(database)/documents/workspaces/$(wsId)) &&
+             'autoApproveInviteJoins' in get(/databases/$(database)/documents/workspaces/$(wsId)).data &&
+             get(/databases/$(database)/documents/workspaces/$(wsId)).data.autoApproveInviteJoins == true;
+    }
+
+    // Read rule: own records (if personal or still approved in workspace) OR any approved member/manager/owner of that workspace
+    function canReadWorkspaceRecord(data) {
+      return isSignedIn() && (
+        (
+          data.userId == request.auth.uid &&
+          (
+            !('workspaceId' in data) ||
+            data.workspaceId == '' ||
+            data.workspaceId == request.auth.uid ||
+            isActiveWorkspaceMember(data.workspaceId)
+          )
+        ) ||
+        (
+          'workspaceId' in data &&
+          data.workspaceId is string &&
+          data.workspaceId.size() > 0 &&
+          (
+            isActiveWorkspaceMember(data.workspaceId) ||
+            isWorkspaceManager(data.workspaceId) ||
+            isWorkspaceOwner(data.workspaceId)
+          )
+        )
+      );
+    }
+
+    // Create rule: creator must be request.auth.uid and either solo owner or approved workspace member
+    function canCreateWorkspaceRecord(data) {
+      return isSignedIn() &&
+             data.userId == request.auth.uid &&
+             (
+               !('workspaceId' in data) ||
+               data.workspaceId == '' ||
+               data.workspaceId == request.auth.uid ||
+               isActiveWorkspaceMember(data.workspaceId)
+             );
+    }
+
+    // Modify/Delete rule: creator (while still active) OR workspace Manager
+    function canModifyWorkspaceRecord(existingData) {
+      return isSignedIn() && (
+        (
+          existingData.userId == request.auth.uid &&
+          (
+            !('workspaceId' in existingData) ||
+            existingData.workspaceId == '' ||
+            existingData.workspaceId == request.auth.uid ||
+            isActiveWorkspaceMember(existingData.workspaceId)
+          )
+        ) ||
+        (
+          'workspaceId' in existingData &&
+          existingData.workspaceId is string &&
+          existingData.workspaceId.size() > 0 &&
+          isWorkspaceManager(existingData.workspaceId)
+        )
+      );
+    }
+
+    function workspaceIdUnchanged() {
+      return (!('workspaceId' in existing()) && !('workspaceId' in incoming())) ||
+             (('workspaceId' in existing()) && ('workspaceId' in incoming()) && incoming().workspaceId == existing().workspaceId) ||
+             (!('workspaceId' in existing()) && ('workspaceId' in incoming()) && incoming().workspaceId == request.auth.uid);
+    }
+
+    function isWithin24Hours(existingData) {
+      return existingData.createdAt is timestamp &&
+             request.time < existingData.createdAt + duration.value(24, 'h');
+    }
+
+    function canReadWorkspaceSharedRecord(data) {
+      return isSignedIn() &&
+             'workspaceId' in data &&
+             data.workspaceId is string &&
+             isValidId(data.workspaceId) &&
+             (
+               isActiveWorkspaceMember(data.workspaceId) ||
+               isWorkspaceManager(data.workspaceId) ||
+               isWorkspaceOwner(data.workspaceId) ||
+               (data.workspaceId == request.auth.uid && data.userId == request.auth.uid)
+             );
+    }
+
+    function canGetMissingDailyLog(logId) {
+      return isSignedIn() &&
+             logId.size() > 11 &&
+             logId.matches('^[a-zA-Z0-9_\\-]+_\\d{4}-\\d{2}-\\d{2}$') &&
+             (
+               logId[0 : logId.size() - 11] == request.auth.uid ||
+               isActiveWorkspaceMember(logId[0 : logId.size() - 11]) ||
+               isWorkspaceManager(logId[0 : logId.size() - 11]) ||
+               isWorkspaceOwner(logId[0 : logId.size() - 11])
+             );
+    }
+
+    // ===== WORKSPACES, MEMBERS, INVITES & POINTERS =====
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll([
+               'ownerUid', 'companyName', 'siteName', 'siteLocation', 'inviteCode', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'companyName', 'siteName', 'siteLocation', 'logoBase64', 'inviteCode',
+               'openingManDays', 'openingManHours', 'openingWorkingDays', 'companyDisplayName',
+               'autoApproveInviteJoins', 'createdAt', 'updatedAt'
+             ]) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
+             data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 200 &&
+             data.siteLocation is string && data.siteLocation.size() >= 1 && data.siteLocation.size() <= 200 &&
+             (!('logoBase64' in data) || data.logoBase64 == null || (data.logoBase64 is string && data.logoBase64.size() <= 200000)) &&
+             (!('openingManDays' in data) || (data.openingManDays is int && data.openingManDays >= 0 && data.openingManDays <= 100000000)) &&
+             (!('openingManHours' in data) || (data.openingManHours is number && data.openingManHours >= 0 && data.openingManHours <= 2000000000)) &&
+             (!('openingWorkingDays' in data) || (data.openingWorkingDays is int && data.openingWorkingDays >= 0 && data.openingWorkingDays <= 100000)) &&
+             (!('companyDisplayName' in data) || (data.companyDisplayName is string && data.companyDisplayName.size() <= 200)) &&
+             (!('autoApproveInviteJoins' in data) || data.autoApproveInviteJoins is bool) &&
+             isValidInviteCode(data.inviteCode) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWorkspaceMember(data, wsId, memberUid) {
+      return data.keys().hasAll([
+               'uid', 'workspaceId', 'email', 'displayName', 'role', 'status',
+               'approvedByUid', 'requestedAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'uid', 'workspaceId', 'email', 'displayName', 'role', 'status',
+               'approvedByUid', 'profilePhotoBase64', 'requestedAt', 'updatedAt'
+             ]) &&
+             data.uid is string && data.uid == memberUid &&
+             data.workspaceId is string && data.workspaceId == wsId &&
+             data.email is string && data.email.size() <= 200 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 150 &&
+             data.role is string && data.role in ['SUPERUSER', 'MANAGER', 'OFFICER', 'FIRST_AIDER'] &&
+             data.status is string && data.status in ['PENDING', 'APPROVED', 'REVOKED'] &&
+             data.approvedByUid is string && data.approvedByUid.size() <= 128 &&
+             (!('profilePhotoBase64' in data) || data.profilePhotoBase64 == null || (data.profilePhotoBase64 is string && data.profilePhotoBase64.size() <= 180000)) &&
+             data.requestedAt is timestamp && data.requestedAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidManagerAccessRequest(data, uid) {
+      return data.keys().hasAll([
+               'uid', 'email', 'displayName', 'companyName', 'siteName',
+               'siteLocation', 'reason', 'status', 'reviewedByEmail',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'uid', 'email', 'displayName', 'companyName', 'siteName',
+               'siteLocation', 'reason', 'status', 'reviewedByEmail',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.uid is string && data.uid == uid &&
+             data.email is string && data.email.size() <= 200 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 150 &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
+             data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 200 &&
+             data.siteLocation is string && data.siteLocation.size() >= 1 && data.siteLocation.size() <= 200 &&
+             data.reason is string && data.reason.size() <= 500 &&
+             data.status is string && data.status in ['PENDING', 'APPROVED', 'DECLINED'] &&
+             data.reviewedByEmail is string && data.reviewedByEmail.size() <= 200 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWorkspaceInvite(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'ownerUid', 'companyName', 'siteName', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'ownerUid', 'companyName', 'siteName', 'active', 'autoApprove', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
+             data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 200 &&
+             data.active is bool &&
+             (!('autoApprove' in data) || data.autoApprove is bool) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserMembership(data, uid) {
+      return data.keys().hasAll(['uid', 'workspaceId', 'role', 'status', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'workspaceId', 'role', 'status', 'updatedAt']) &&
+             data.uid is string && data.uid == uid &&
+             isValidId(data.workspaceId) &&
+             data.role is string && data.role in ['SUPERUSER', 'MANAGER', 'OFFICER', 'FIRST_AIDER'] &&
+             data.status is string && data.status in ['PENDING', 'APPROVED', 'REVOKED'] &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn() && isValidId(workspaceId) && (
+        isWorkspaceOwner(workspaceId) ||
+        isActiveWorkspaceMember(workspaceId) ||
+        isPendingWorkspaceMember(workspaceId)
+      );
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       (isPlatformSuperAdmin() || hasApprovedManagerAccess(request.auth.uid)) &&
+                       isValidWorkspace(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       isWorkspaceManager(workspaceId) &&
+                       isValidWorkspace(incoming()) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'companyName', 'siteName', 'siteLocation', 'logoBase64', 'inviteCode',
+                         'openingManDays', 'openingManHours', 'openingWorkingDays', 'companyDisplayName',
+                         'autoApproveInviteJoins', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && (
+          request.auth.uid == memberUid ||
+          isActiveWorkspaceMember(workspaceId) ||
+          isWorkspaceManager(workspaceId)
+        );
+        allow list: if isSignedIn() && (
+          isActiveWorkspaceMember(workspaceId) ||
+          isWorkspaceManager(workspaceId)
+        );
+
+        allow create: if isSignedIn() &&
+                         request.auth.uid == memberUid &&
+                         isValidWorkspaceMember(incoming(), workspaceId, memberUid) &&
+                         (
+                           // Superuser bootstrapping their own owner membership
+                           (
+                             isWorkspaceOwner(workspaceId) &&
+                             incoming().role == 'SUPERUSER' &&
+                             incoming().status == 'APPROVED' &&
+                             incoming().approvedByUid == request.auth.uid
+                           ) ||
+                           // Zoho-style pre-approved Google email auto-enrollment (server-verified role)
+                           (
+                             exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+                             incoming().role in ['OFFICER', 'FIRST_AIDER', 'MANAGER'] &&
+                             incoming().status == 'APPROVED' &&
+                             hasActivePreApproval(workspaceId, incoming().role, incoming().approvedByUid)
+                           ) ||
+                           // Invite-code auto-approval when enabled by Manager (restricted strictly to OFFICER)
+                           (
+                             isAutoApproveWorkspace(workspaceId) &&
+                             incoming().role == 'OFFICER' &&
+                             incoming().status == 'APPROVED' &&
+                             incoming().approvedByUid == 'AUTO_INVITE'
+                           ) ||
+                           // Field officer requesting to join via Site Invite Code (must start as PENDING OFFICER)
+                           (
+                             exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+                             incoming().role == 'OFFICER' &&
+                             incoming().status == 'PENDING' &&
+                             incoming().approvedByUid == ''
+                           )
+                         );
+
+        allow update: if isSignedIn() &&
+                         isValidWorkspaceMember(incoming(), workspaceId, memberUid) &&
+                         incoming().uid == existing().uid &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().requestedAt == existing().requestedAt &&
+                         (
+                           // Manager approving, assigning role, or revoking non-superuser member
+                           (
+                             isWorkspaceManager(workspaceId) &&
+                             !(existing().role == 'SUPERUSER' && (incoming().role != 'SUPERUSER' || incoming().status != 'APPROVED')) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'role', 'status', 'approvedByUid', 'updatedAt'
+                             ])
+                           ) ||
+                           // Member updating own displayName/email/profilePhotoBase64 without escalating role or status
+                           (
+                             request.auth.uid == memberUid &&
+                             incoming().role == existing().role &&
+                             incoming().status == existing().status &&
+                             incoming().approvedByUid == existing().approvedByUid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'displayName', 'email', 'profilePhotoBase64', 'updatedAt'
+                             ])
+                           )
+                         );
+
+        allow delete: if isSignedIn() && (
+          (request.auth.uid == memberUid && existing().status == 'PENDING') ||
+          (isWorkspaceManager(workspaceId) && existing().role != 'SUPERUSER')
+        );
+      }
+    }
+
+    match /managerAccessRequests/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isPlatformSuperAdmin());
+      allow list: if isPlatformSuperAdmin();
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == uid &&
+                       isValidManagerAccessRequest(incoming(), uid) &&
+                       incoming().status == 'PENDING' &&
+                       incoming().reviewedByEmail == '';
+
+      allow update: if isSignedIn() &&
+                       isValidManagerAccessRequest(incoming(), uid) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           isPlatformSuperAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'reviewedByEmail', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           request.auth.uid == uid &&
+                           existing().status == 'DECLINED' &&
+                           incoming().status == 'PENDING' &&
+                           incoming().reviewedByEmail == '' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'email', 'companyName', 'siteName', 'siteLocation',
+                             'reason', 'status', 'reviewedByEmail', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && (
+        (request.auth.uid == uid && existing().status != 'APPROVED') ||
+        isPlatformSuperAdmin()
+      );
+    }
+
+    match /workspaceInvites/{inviteCode} {
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       isValidWorkspaceInvite(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       (isWorkspaceOwner(incoming().workspaceId) || isWorkspaceManager(incoming().workspaceId));
+
+      allow update: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       isValidWorkspaceInvite(incoming()) &&
+                       (isWorkspaceOwner(existing().workspaceId) || isWorkspaceManager(existing().workspaceId)) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt;
+
+      allow delete: if isSignedIn() &&
+                       (isWorkspaceOwner(existing().workspaceId) || isWorkspaceManager(existing().workspaceId));
+    }
+
+    match /userMemberships/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list: if false;
+
+      allow create, update: if isSignedIn() &&
+                               isValidUserMembership(incoming(), uid) &&
+                               (
+                                 request.auth.uid == uid ||
+                                 isWorkspaceManager(incoming().workspaceId)
+                               );
+
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    // ===== OBSERVATIONS, GOOD PRACTICES & SHARED PHOTOS =====
+
+    function isValidEhsObservation(data) {
+      return data.keys().hasAll([
+               'userId', 'serialNumber', 'observationDate', 'observationType',
+               'openPhotoIds', 'description', 'category', 'areaLocation',
+               'subcontractorName', 'responsiblePerson', 'correctiveMeasure',
+               'closingPhotoIds', 'complianceDate', 'status', 'reportedBy',
+               'remarks', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'observationDate',
+               'observationType', 'openPhotoIds', 'description', 'category', 'areaLocation',
+               'subcontractorName', 'responsiblePerson', 'correctiveMeasure',
+               'closingPhotoIds', 'complianceDate', 'status', 'reportedBy',
+               'remarks', 'createdAt', 'updatedAt'
+             ]) &&
+             (!('workspaceId' in data) || (data.workspaceId is string && data.workspaceId.size() <= 128)) &&
+             (!('submittedByName' in data) || (data.submittedByName is string && data.submittedByName.size() <= 150)) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+             isIsoDate(data.observationDate) &&
+             data.observationType is string && data.observationType in ['UNSAFE_ACT', 'UNSAFE_CONDITION'] &&
+             isValidBoundedIdList(data.openPhotoIds, 6) &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 2000 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+             data.areaLocation is string && data.areaLocation.size() >= 1 && data.areaLocation.size() <= 200 &&
+             data.subcontractorName is string && data.subcontractorName.size() <= 200 &&
+             data.responsiblePerson is string && data.responsiblePerson.size() <= 150 &&
+             data.correctiveMeasure is string && data.correctiveMeasure.size() <= 2000 &&
+             isValidBoundedIdList(data.closingPhotoIds, 6) &&
+             isOptionalIsoDate(data.complianceDate) &&
+             data.status is string && data.status in ['OPEN', 'WORK_IN_PROGRESS', 'CLOSED'] &&
+             data.reportedBy is string && data.reportedBy.size() >= 1 && data.reportedBy.size() <= 150 &&
+             data.remarks is string && data.remarks.size() <= 1500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidGoodPractice(data) {
+      return data.keys().hasAll([
+               'userId', 'serialNumber', 'practiceDate', 'description',
+               'photoIds', 'observedBy', 'remarks', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'practiceDate',
+               'description', 'photoIds', 'observedBy', 'remarks', 'createdAt', 'updatedAt'
+             ]) &&
+             (!('workspaceId' in data) || (data.workspaceId is string && data.workspaceId.size() <= 128)) &&
+             (!('submittedByName' in data) || (data.submittedByName is string && data.submittedByName.size() <= 150)) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+             isIsoDate(data.practiceDate) &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 2000 &&
+             isValidBoundedIdList(data.photoIds, 6) &&
+             data.observedBy is string && data.observedBy.size() >= 1 && data.observedBy.size() <= 150 &&
+             data.remarks is string && data.remarks.size() <= 1500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEhsPhoto(data) {
+      return data.keys().hasAll([
+               'userId', 'parentCollection', 'parentId', 'kind',
+               'mimeType', 'width', 'height', 'dataBase64', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'parentCollection', 'parentId', 'kind',
+               'mimeType', 'width', 'height', 'dataBase64', 'createdAt'
+             ]) &&
+             (!('workspaceId' in data) || (data.workspaceId is string && data.workspaceId.size() <= 128)) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.parentCollection is string &&
+             data.parentCollection in ['observations', 'goodPractices', 'tbtRecords', 'permitRecords', 'checklistRecords', 'firstAidRecords'] &&
+             isValidId(data.parentId) &&
+             data.kind is string &&
+             data.kind in ['OPEN', 'CLOSING', 'GOOD_PRACTICE', 'PERMIT_PHOTO', 'FIRST_AID_BEFORE', 'FIRST_AID_AFTER'] &&
+             data.mimeType is string && data.mimeType == 'image/jpeg' &&
+             data.width is int && data.width >= 1 && data.width <= 2048 &&
+             data.height is int && data.height >= 1 && data.height <= 2048 &&
+             data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 350000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /observations/{observationId} {
+      allow get: if isValidId(observationId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+
+      allow create: if isValidId(observationId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidEhsObservation(incoming());
+
+      allow update: if isValidId(observationId) &&
+                       canModifyWorkspaceRecord(existing()) &&
+                       isValidEhsObservation(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       workspaceIdUnchanged() &&
+                       incoming().serialNumber == existing().serialNumber &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           existing().status != 'CLOSED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'workspaceId', 'submittedByName', 'observationDate', 'observationType',
+                             'openPhotoIds', 'description', 'category', 'areaLocation',
+                             'subcontractorName', 'responsiblePerson', 'correctiveMeasure',
+                             'closingPhotoIds', 'complianceDate', 'status',
+                             'reportedBy', 'remarks', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           existing().status == 'CLOSED' &&
+                           incoming().status == 'CLOSED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'workspaceId', 'closingPhotoIds', 'complianceDate', 'remarks', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isValidId(observationId) && canModifyWorkspaceRecord(existing());
+    }
+
+    match /goodPractices/{practiceId} {
+      allow get: if isValidId(practiceId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+
+      allow create: if isValidId(practiceId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidGoodPractice(incoming());
+
+      allow update: if isValidId(practiceId) &&
+                       canModifyWorkspaceRecord(existing()) &&
+                       isValidGoodPractice(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       workspaceIdUnchanged() &&
+                       incoming().serialNumber == existing().serialNumber &&
+                       incoming().practiceDate == existing().practiceDate &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'workspaceId', 'submittedByName', 'description', 'photoIds', 'observedBy', 'remarks', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(practiceId) && canModifyWorkspaceRecord(existing());
+    }
+
+    match /ehsPhotos/{photoId} {
+      allow get: if isValidId(photoId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+
+      allow create: if isValidId(photoId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidEhsPhoto(incoming());
+
+      allow update: if false;
+
+      allow delete: if isValidId(photoId) && canModifyWorkspaceRecord(existing());
+    }
+
+    // ===== PERMITS MODULE (TBT, WORK PERMITS, CHECKLISTS) =====
+
+    function isValidTbtOrChecklistRecord(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'date', 'description', 'location', 'photoIds', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'date', 'description', 'location', 'photoIds', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.submittedByName is string && data.submittedByName.size() <= 150 &&
+             data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+             data.customSerial is string && data.customSerial.size() <= 80 &&
+             isIsoDate(data.date) &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 2000 &&
+             data.location is string && data.location.size() >= 1 && data.location.size() <= 200 &&
+             isValidBoundedIdList(data.photoIds, 10) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPermitRecord(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'permitRequester', 'permitIssued', 'verifiedByEhs', 'location', 'date',
+               'photoIds', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'permitRequester', 'permitIssued', 'verifiedByEhs', 'location', 'date',
+               'photoIds', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.submittedByName is string && data.submittedByName.size() <= 150 &&
+             data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+             data.customSerial is string && data.customSerial.size() <= 80 &&
+             data.permitRequester is string && data.permitRequester.size() >= 1 && data.permitRequester.size() <= 200 &&
+             data.permitIssued is string && data.permitIssued.size() >= 1 && data.permitIssued.size() <= 200 &&
+             data.verifiedByEhs is string && data.verifiedByEhs.size() >= 1 && data.verifiedByEhs.size() <= 200 &&
+             data.location is string && data.location.size() >= 1 && data.location.size() <= 200 &&
+             isIsoDate(data.date) &&
+             isValidBoundedIdList(data.photoIds, 10) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /tbtRecords/{recordId} {
+      allow get: if isValidId(recordId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+      allow create: if isValidId(recordId) && canCreateWorkspaceRecord(incoming()) && isValidTbtOrChecklistRecord(incoming());
+      allow update: if isValidId(recordId) && canModifyWorkspaceRecord(existing()) && isValidTbtOrChecklistRecord(incoming()) &&
+                       incoming().userId == existing().userId && incoming().workspaceId == existing().workspaceId &&
+                       incoming().serialNumber == existing().serialNumber && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(recordId) && canModifyWorkspaceRecord(existing());
+    }
+
+    match /permitRecords/{recordId} {
+      allow get: if isValidId(recordId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+      allow create: if isValidId(recordId) && canCreateWorkspaceRecord(incoming()) && isValidPermitRecord(incoming());
+      allow update: if isValidId(recordId) && canModifyWorkspaceRecord(existing()) && isValidPermitRecord(incoming()) &&
+                       incoming().userId == existing().userId && incoming().workspaceId == existing().workspaceId &&
+                       incoming().serialNumber == existing().serialNumber && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(recordId) && canModifyWorkspaceRecord(existing());
+    }
+
+    match /checklistRecords/{recordId} {
+      allow get: if isValidId(recordId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+      allow create: if isValidId(recordId) && canCreateWorkspaceRecord(incoming()) && isValidTbtOrChecklistRecord(incoming());
+      allow update: if isValidId(recordId) && canModifyWorkspaceRecord(existing()) && isValidTbtOrChecklistRecord(incoming()) &&
+                       incoming().userId == existing().userId && incoming().workspaceId == existing().workspaceId &&
+                       incoming().serialNumber == existing().serialNumber && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(recordId) && canModifyWorkspaceRecord(existing());
+    }
+
+    // ===== K.Y. PRE-WORK HAZARD ASSESSMENT SHEETS =====
+
+    function isValidKyRecord(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'date', 'project', 'workActivity', 'location', 'companyTeam', 'workerCount',
+               'supervisor', 'permitNo', 'contentJson', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'date', 'project', 'workActivity', 'location', 'companyTeam', 'workerCount',
+               'supervisor', 'permitNo', 'contentJson', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.submittedByName is string && data.submittedByName.size() <= 150 &&
+             data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+             data.customSerial is string && data.customSerial.size() <= 80 &&
+             isIsoDate(data.date) &&
+             data.project is string && data.project.size() <= 200 &&
+             data.workActivity is string && data.workActivity.size() >= 1 && data.workActivity.size() <= 300 &&
+             data.location is string && data.location.size() >= 1 && data.location.size() <= 200 &&
+             data.companyTeam is string && data.companyTeam.size() <= 200 &&
+             data.workerCount is string && data.workerCount.size() <= 30 &&
+             data.supervisor is string && data.supervisor.size() <= 150 &&
+             data.permitNo is string && data.permitNo.size() <= 100 &&
+             data.contentJson is string && data.contentJson.size() <= 60000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /kyRecords/{recordId} {
+      allow get: if isValidId(recordId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+      allow create: if isValidId(recordId) && canCreateWorkspaceRecord(incoming()) && isValidKyRecord(incoming());
+      allow update: if isValidId(recordId) && canModifyWorkspaceRecord(existing()) && isValidKyRecord(incoming()) &&
+                       incoming().userId == existing().userId && incoming().workspaceId == existing().workspaceId &&
+                       incoming().serialNumber == existing().serialNumber && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(recordId) && canModifyWorkspaceRecord(existing());
+    }
+
+    // ===== NEAR MISS, CAPA & FIRST AID (WITH BEFORE & AFTER PHOTOS) =====
+
+    function isValidNearMissRecord(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'date', 'time', 'title', 'location', 'department', 'reportedBy',
+               'severity', 'status', 'description', 'detailsJson', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'date', 'time', 'title', 'location', 'department', 'reportedBy',
+               'severity', 'status', 'description', 'detailsJson', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.submittedByName is string && data.submittedByName.size() <= 150 &&
+             data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+             data.customSerial is string && data.customSerial.size() <= 80 &&
+             isIsoDate(data.date) &&
+             data.time is string && data.time.size() <= 40 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.location is string && data.location.size() >= 1 && data.location.size() <= 200 &&
+             data.department is string && data.department.size() <= 150 &&
+             data.reportedBy is string && data.reportedBy.size() <= 150 &&
+             data.severity is string && data.severity in ['low', 'medium', 'high', 'critical'] &&
+             data.status is string && data.status in ['open', 'in_progress', 'closed'] &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 4000 &&
+             data.detailsJson is string && data.detailsJson.size() <= 60000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCapaRecord(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'linkedSourceType', 'linkedSourceId', 'linkedSourceSerial', 'title', 'dateRaised',
+               'location', 'severity', 'status', 'problemStatement', 'detailsJson', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'linkedSourceType', 'linkedSourceId', 'linkedSourceSerial', 'title', 'dateRaised',
+               'location', 'severity', 'status', 'problemStatement', 'detailsJson', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.submittedByName is string && data.submittedByName.size() <= 150 &&
+             data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+             data.customSerial is string && data.customSerial.size() <= 80 &&
+             data.linkedSourceType is string && data.linkedSourceType.size() <= 60 &&
+             data.linkedSourceId is string && data.linkedSourceId.size() <= 128 &&
+             data.linkedSourceSerial is string && data.linkedSourceSerial.size() <= 80 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             isIsoDate(data.dateRaised) &&
+             data.location is string && data.location.size() >= 1 && data.location.size() <= 200 &&
+             data.severity is string && data.severity in ['low', 'medium', 'high', 'critical'] &&
+             data.status is string && data.status in ['open', 'in_progress', 'closed'] &&
+             data.problemStatement is string && data.problemStatement.size() >= 1 && data.problemStatement.size() <= 4000 &&
+             data.detailsJson is string && data.detailsJson.size() <= 60000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFirstAidRecord(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'date', 'time', 'location', 'injuredPersonName', 'companyTeam', 'workerRole',
+               'injuryType', 'bodyPart', 'incidentDescription', 'treatmentGiven',
+               'firstAiderName', 'referralOutcome', 'returnToWorkStatus', 'followUpNotes',
+               'beforePhotoIds', 'afterPhotoIds', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial',
+               'date', 'time', 'location', 'injuredPersonName', 'companyTeam', 'workerRole',
+               'injuryType', 'bodyPart', 'incidentDescription', 'treatmentGiven',
+               'firstAiderName', 'referralOutcome', 'returnToWorkStatus', 'followUpNotes',
+               'beforePhotoIds', 'afterPhotoIds', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.submittedByName is string && data.submittedByName.size() <= 150 &&
+             data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+             data.customSerial is string && data.customSerial.size() <= 80 &&
+             isIsoDate(data.date) &&
+             data.time is string && data.time.size() <= 40 &&
+             data.location is string && data.location.size() >= 1 && data.location.size() <= 200 &&
+             data.injuredPersonName is string && data.injuredPersonName.size() >= 1 && data.injuredPersonName.size() <= 150 &&
+             data.companyTeam is string && data.companyTeam.size() <= 150 &&
+             data.workerRole is string && data.workerRole.size() <= 150 &&
+             data.injuryType is string && data.injuryType.size() >= 1 && data.injuryType.size() <= 150 &&
+             data.bodyPart is string && data.bodyPart.size() <= 150 &&
+             data.incidentDescription is string && data.incidentDescription.size() <= 3000 &&
+             data.treatmentGiven is string && data.treatmentGiven.size() >= 1 && data.treatmentGiven.size() <= 3000 &&
+             data.firstAiderName is string && data.firstAiderName.size() <= 150 &&
+             data.referralOutcome is string && data.referralOutcome in ['on_site', 'clinic', 'hospital'] &&
+             data.returnToWorkStatus is string && data.returnToWorkStatus.size() <= 150 &&
+             data.followUpNotes is string && data.followUpNotes.size() <= 2000 &&
+             isValidBoundedIdList(data.beforePhotoIds, 4) &&
+             isValidBoundedIdList(data.afterPhotoIds, 4) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /nearMissRecords/{recordId} {
+      allow get: if isValidId(recordId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+      allow create: if isValidId(recordId) && canCreateWorkspaceRecord(incoming()) && isValidNearMissRecord(incoming());
+      allow update: if isValidId(recordId) && canModifyWorkspaceRecord(existing()) && isValidNearMissRecord(incoming()) &&
+                       incoming().userId == existing().userId && incoming().workspaceId == existing().workspaceId &&
+                       incoming().serialNumber == existing().serialNumber && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(recordId) && canModifyWorkspaceRecord(existing());
+    }
+
+    match /capaRecords/{recordId} {
+      allow get: if isValidId(recordId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+      allow create: if isValidId(recordId) && canCreateWorkspaceRecord(incoming()) && isValidCapaRecord(incoming());
+      allow update: if isValidId(recordId) && canModifyWorkspaceRecord(existing()) && isValidCapaRecord(incoming()) &&
+                       incoming().userId == existing().userId && incoming().workspaceId == existing().workspaceId &&
+                       incoming().serialNumber == existing().serialNumber && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(recordId) && canModifyWorkspaceRecord(existing());
+    }
+
+    match /firstAidRecords/{recordId} {
+      allow get: if isValidId(recordId) && canReadWorkspaceRecord(existing());
+      allow list: if canReadWorkspaceRecord(resource.data);
+      allow create: if isValidId(recordId) && canCreateWorkspaceRecord(incoming()) && isValidFirstAidRecord(incoming());
+      allow update: if isValidId(recordId) && canModifyWorkspaceRecord(existing()) && isValidFirstAidRecord(incoming()) &&
+                       incoming().userId == existing().userId && incoming().workspaceId == existing().workspaceId &&
+                       incoming().serialNumber == existing().serialNumber && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(recordId) && canModifyWorkspaceRecord(existing());
+    }
+
+    // ===== LEGACY PERSONAL SITE PROFILES =====
+
+    function isValidSiteProfile(data) {
+      return data.keys().hasAll([
+               'userId', 'companyName', 'siteName', 'siteLocation', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'companyName', 'siteName', 'siteLocation', 'logoBase64', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
+             data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 200 &&
+             data.siteLocation is string && data.siteLocation.size() >= 1 && data.siteLocation.size() <= 200 &&
+             (!('logoBase64' in data) || data.logoBase64 == null || (data.logoBase64 is string && data.logoBase64.size() <= 200000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /siteProfiles/{uid} {
+      allow get: if isSignedIn() && (
+        (resource != null && resource.data.userId == request.auth.uid) ||
+        (resource == null && uid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       uid == request.auth.uid &&
+                       isValidSiteProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       uid == request.auth.uid &&
+                       resource != null &&
+                       existing().userId == request.auth.uid &&
+                       isValidSiteProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'companyName', 'siteName', 'siteLocation', 'logoBase64', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       resource != null &&
+                       existing().userId == request.auth.uid;
+    }
+
+    // ===== DAILY MANPOWER & DAILY WORK PERMIT SUMMARY (SERVER-ENFORCED 24H LOCK) =====
+
+    function isValidDailyManpowerLog(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'submittedByName', 'dateIso',
+               'dayStaff', 'dayWorkers', 'dayWorkingHours', 'dayManHours',
+               'nightStaff', 'nightWorkers', 'nightWorkingHours', 'nightManHours',
+               'manDaysPerDay', 'workingHoursPerDay', 'totalManHoursPerDay',
+               'remarks', 'createdAt', 'updatedAt',
+               'lastEditedByUid', 'lastEditedByName', 'lastEditReason', 'editHistoryJson'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'dateIso',
+               'dayStaff', 'dayWorkers', 'dayWorkingHours', 'dayManHours',
+               'nightStaff', 'nightWorkers', 'nightWorkingHours', 'nightManHours',
+               'manDaysPerDay', 'workingHoursPerDay', 'totalManHoursPerDay',
+               'remarks', 'createdAt', 'updatedAt',
+               'lastEditedByUid', 'lastEditedByName', 'lastEditReason', 'editHistoryJson'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.submittedByName is string && data.submittedByName.size() <= 150 &&
+             isIsoDate(data.dateIso) &&
+             data.dayStaff is int && data.dayStaff >= 0 && data.dayStaff <= 100000 &&
+             data.dayWorkers is int && data.dayWorkers >= 0 && data.dayWorkers <= 500000 &&
+             data.dayWorkingHours is number && data.dayWorkingHours >= 0 && data.dayWorkingHours <= 24 &&
+             data.dayManHours is number && data.dayManHours >= 0 && data.dayManHours <= 100000000 &&
+             data.nightStaff is int && data.nightStaff >= 0 && data.nightStaff <= 100000 &&
+             data.nightWorkers is int && data.nightWorkers >= 0 && data.nightWorkers <= 500000 &&
+             data.nightWorkingHours is number && data.nightWorkingHours >= 0 && data.nightWorkingHours <= 24 &&
+             data.nightManHours is number && data.nightManHours >= 0 && data.nightManHours <= 100000000 &&
+             data.manDaysPerDay is int && data.manDaysPerDay >= 0 && data.manDaysPerDay <= 1000000 &&
+             data.workingHoursPerDay is number && data.workingHoursPerDay >= 0 && data.workingHoursPerDay <= 24 &&
+             data.totalManHoursPerDay is number && data.totalManHoursPerDay >= 0 && data.totalManHoursPerDay <= 200000000 &&
+             data.remarks is string && data.remarks.size() <= 1000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             data.lastEditedByUid is string && data.lastEditedByUid.size() <= 128 &&
+             data.lastEditedByName is string && data.lastEditedByName.size() <= 150 &&
+             data.lastEditReason is string && data.lastEditReason.size() <= 500 &&
+             data.editHistoryJson is string && data.editHistoryJson.size() <= 30000;
+    }
+
+    function isValidDailyPermitLog(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial', 'dateIso',
+               'dayHotWork', 'dayGeneralCold', 'dayLifting', 'dayHeight', 'dayOtherPermits', 'totalDayPermits',
+               'nightHotWork', 'nightGeneralCold', 'nightLifting', 'nightHeight', 'nightOtherPermits', 'totalNightPermits',
+               'grandTotal', 'remarks', 'createdAt', 'updatedAt',
+               'lastEditedByUid', 'lastEditedByName', 'lastEditReason', 'editHistoryJson'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial', 'dateIso',
+               'dayHotWork', 'dayGeneralCold', 'dayLifting', 'dayHeight', 'dayOtherPermits', 'totalDayPermits',
+               'nightHotWork', 'nightGeneralCold', 'nightLifting', 'nightHeight', 'nightOtherPermits', 'totalNightPermits',
+               'grandTotal', 'remarks', 'createdAt', 'updatedAt',
+               'lastEditedByUid', 'lastEditedByName', 'lastEditReason', 'editHistoryJson'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.submittedByName is string && data.submittedByName.size() <= 150 &&
+             data.serialNumber is int && data.serialNumber >= 1 && data.serialNumber <= 1000000 &&
+             data.customSerial is string && data.customSerial.size() <= 80 &&
+             isIsoDate(data.dateIso) &&
+             data.dayHotWork is int && data.dayHotWork >= 0 && data.dayHotWork <= 10000 &&
+             data.dayGeneralCold is int && data.dayGeneralCold >= 0 && data.dayGeneralCold <= 10000 &&
+             data.dayLifting is int && data.dayLifting >= 0 && data.dayLifting <= 10000 &&
+             data.dayHeight is int && data.dayHeight >= 0 && data.dayHeight <= 10000 &&
+             data.dayOtherPermits is int && data.dayOtherPermits >= 0 && data.dayOtherPermits <= 10000 &&
+             data.totalDayPermits is int && data.totalDayPermits >= 0 && data.totalDayPermits <= 50000 &&
+             data.nightHotWork is int && data.nightHotWork >= 0 && data.nightHotWork <= 10000 &&
+             data.nightGeneralCold is int && data.nightGeneralCold >= 0 && data.nightGeneralCold <= 10000 &&
+             data.nightLifting is int && data.nightLifting >= 0 && data.nightLifting <= 10000 &&
+             data.nightHeight is int && data.nightHeight >= 0 && data.nightHeight <= 10000 &&
+             data.nightOtherPermits is int && data.nightOtherPermits >= 0 && data.nightOtherPermits <= 10000 &&
+             data.totalNightPermits is int && data.totalNightPermits >= 0 && data.totalNightPermits <= 50000 &&
+             data.grandTotal is int && data.grandTotal >= 0 && data.grandTotal <= 100000 &&
+             data.remarks is string && data.remarks.size() <= 1000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             data.lastEditedByUid is string && data.lastEditedByUid.size() <= 128 &&
+             data.lastEditedByName is string && data.lastEditedByName.size() <= 150 &&
+             data.lastEditReason is string && data.lastEditReason.size() <= 500 &&
+             data.editHistoryJson is string && data.editHistoryJson.size() <= 30000;
+    }
+
+    function canUpdate24hLockedDailyLog() {
+      return incoming().workspaceId == existing().workspaceId &&
+             incoming().userId == existing().userId &&
+             incoming().dateIso == existing().dateIso &&
+             incoming().createdAt == existing().createdAt &&
+             (
+               // Creator can freely update within 24 hours of submission
+               (
+                 existing().userId == request.auth.uid &&
+                 isActiveWorkspaceMember(existing().workspaceId) &&
+                 isWithin24Hours(existing())
+               ) ||
+               // Manager can edit within 24h OR after 24h with mandatory audit reason (>= 3 chars)
+               (
+                 isWorkspaceManager(existing().workspaceId) &&
+                 (
+                   isWithin24Hours(existing()) ||
+                   (
+                     incoming().lastEditReason is string &&
+                     incoming().lastEditReason.size() >= 3 &&
+                     incoming().lastEditedByUid == request.auth.uid
+                   )
+                 )
+               )
+             );
+    }
+
+    function canDelete24hLockedDailyLog() {
+      return isSignedIn() && (
+        (
+          existing().userId == request.auth.uid &&
+          isActiveWorkspaceMember(existing().workspaceId) &&
+          isWithin24Hours(existing())
+        ) ||
+        isWorkspaceManager(existing().workspaceId)
+      );
+    }
+
+    match /dailyManpowerLogs/{logId} {
+      allow get: if isValidId(logId) && (
+        (resource == null && canGetMissingDailyLog(logId)) ||
+        (resource != null && canReadWorkspaceSharedRecord(existing()))
+      );
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(logId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidDailyManpowerLog(incoming()) &&
+                       logId == (incoming().workspaceId + '_' + incoming().dateIso) &&
+                       incoming().createdAt >= request.time - duration.value(10, 'm');
+
+      allow update: if isValidId(logId) &&
+                       isValidDailyManpowerLog(incoming()) &&
+                       canUpdate24hLockedDailyLog();
+
+      allow delete: if isValidId(logId) && canDelete24hLockedDailyLog();
+    }
+
+    match /dailyPermitLogs/{logId} {
+      allow get: if isValidId(logId) && (
+        (resource == null && canGetMissingDailyLog(logId)) ||
+        (resource != null && canReadWorkspaceSharedRecord(existing()))
+      );
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(logId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidDailyPermitLog(incoming()) &&
+                       logId == (incoming().workspaceId + '_' + incoming().dateIso) &&
+                       incoming().createdAt >= request.time - duration.value(10, 'm');
+
+      allow update: if isValidId(logId) &&
+                       isValidDailyPermitLog(incoming()) &&
+                       canUpdate24hLockedDailyLog();
+
+      allow delete: if isValidId(logId) && canDelete24hLockedDailyLog();
+    }
+
+    // ===== TPI & PPE CERTIFICATE MANAGEMENT (CHUNKED FIRESTORE FILE STORAGE) =====
+
+    function isValidCertificateDocument(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'uploadedBy', 'moduleType', 'categoryId', 'categoryName',
+               'documentName', 'contractorName', 'documentType', 'mimeType', 'fileExtension',
+               'fileSizeBytes', 'chunkCount', 'fileRevisionId', 'uploadDateIso', 'expiryDateIso',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'uploadedBy', 'moduleType', 'categoryId', 'categoryName',
+               'documentName', 'contractorName', 'documentType', 'mimeType', 'fileExtension',
+               'fileSizeBytes', 'chunkCount', 'fileRevisionId', 'uploadDateIso', 'expiryDateIso',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.uploadedBy is string && data.uploadedBy.size() >= 1 && data.uploadedBy.size() <= 150 &&
+             data.moduleType is string && data.moduleType in ['TPI', 'PPE'] &&
+             isValidId(data.categoryId) &&
+             data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 120 &&
+             data.documentName is string && data.documentName.size() >= 1 && data.documentName.size() <= 200 &&
+             data.contractorName is string && data.contractorName.size() <= 150 &&
+             data.documentType is string && data.documentType in ['PDF', 'IMAGE'] &&
+             data.mimeType is string && data.mimeType in ['application/pdf', 'image/jpeg', 'image/png'] &&
+             data.fileExtension is string && data.fileExtension in ['pdf', 'jpg', 'jpeg', 'png'] &&
+             data.fileSizeBytes is int && data.fileSizeBytes >= 1 && data.fileSizeBytes <= 8388608 &&
+             data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 18 &&
+             isValidId(data.fileRevisionId) &&
+             isIsoDate(data.uploadDateIso) &&
+             isOptionalIsoDate(data.expiryDateIso) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCertificateFileChunk(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'certificateId', 'fileRevisionId',
+               'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'certificateId', 'fileRevisionId',
+               'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.certificateId) &&
+             isValidId(data.fileRevisionId) &&
+             data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 18 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < data.totalChunks &&
+             data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 680000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /certificateDocuments/{docId} {
+      allow get: if isValidId(docId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(docId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidCertificateDocument(incoming());
+
+      allow update: if isValidId(docId) &&
+                       canModifyWorkspaceRecord(existing()) &&
+                       isValidCertificateDocument(incoming()) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().userId == existing().userId &&
+                       incoming().moduleType == existing().moduleType &&
+                       incoming().categoryId == existing().categoryId &&
+                       incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(docId) && canModifyWorkspaceRecord(existing());
+    }
+
+    match /certificateFileChunks/{chunkId} {
+      allow get: if isValidId(chunkId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(chunkId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidCertificateFileChunk(incoming());
+
+      allow update: if false;
+
+      allow delete: if isValidId(chunkId) && canModifyWorkspaceRecord(existing());
+    }
+
+    // ===== SAFETY AWARENESS LIBRARY (MANAGER/OWNER-MANAGED + WORKSPACE-WIDE READ) =====
+
+    function isValidSafetyLibraryItem(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'createdByName', 'overrideBundledId', 'categoryId',
+               'contentType', 'originType', 'languageSupport', 'workActivity',
+               'titleEn', 'titleHi', 'shortDescriptionEn', 'shortDescriptionHi',
+               'safetyMessageEn', 'safetyMessageHi', 'sourceDocument', 'sourcePages',
+               'verificationNote', 'detailsJson', 'attachmentType', 'attachmentFileName',
+               'attachmentMimeType', 'attachmentSizeBytes', 'attachmentChunkCount',
+               'attachmentRevisionId', 'archived', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'createdByName', 'overrideBundledId', 'categoryId',
+               'contentType', 'originType', 'languageSupport', 'workActivity',
+               'titleEn', 'titleHi', 'shortDescriptionEn', 'shortDescriptionHi',
+               'safetyMessageEn', 'safetyMessageHi', 'sourceDocument', 'sourcePages',
+               'verificationNote', 'detailsJson', 'attachmentType', 'attachmentFileName',
+               'attachmentMimeType', 'attachmentSizeBytes', 'attachmentChunkCount',
+               'attachmentRevisionId', 'archived', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() <= 150 &&
+             data.overrideBundledId is string && data.overrideBundledId.size() <= 128 &&
+             isValidId(data.categoryId) &&
+             data.contentType is string && data.contentType in ['POSTER', 'INFOGRAPHIC', 'TBT', 'CHECKLIST', 'DEFINITION', 'INSTRUCTION', 'DOCUMENT_PDF'] &&
+             data.originType is string && data.originType in ['EXTRACTED', 'PROPOSED', 'ADMIN'] &&
+             data.languageSupport is string && data.languageSupport in ['EN', 'HI', 'BILINGUAL'] &&
+             data.workActivity is string && data.workActivity.size() <= 150 &&
+             data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 240 &&
+             data.titleHi is string && data.titleHi.size() <= 280 &&
+             data.shortDescriptionEn is string && data.shortDescriptionEn.size() <= 2000 &&
+             data.shortDescriptionHi is string && data.shortDescriptionHi.size() <= 2500 &&
+             data.safetyMessageEn is string && data.safetyMessageEn.size() <= 1000 &&
+             data.safetyMessageHi is string && data.safetyMessageHi.size() <= 1200 &&
+             data.sourceDocument is string && data.sourceDocument.size() <= 200 &&
+             data.sourcePages is string && data.sourcePages.size() <= 100 &&
+             data.verificationNote is string && data.verificationNote.size() <= 600 &&
+             data.detailsJson is string && data.detailsJson.size() <= 80000 &&
+             data.attachmentType is string && data.attachmentType in ['NONE', 'PDF', 'IMAGE'] &&
+             data.attachmentFileName is string && data.attachmentFileName.size() <= 220 &&
+             data.attachmentMimeType is string && data.attachmentMimeType in ['', 'application/pdf', 'image/jpeg', 'image/png'] &&
+             data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 8388608 &&
+             data.attachmentChunkCount is int && data.attachmentChunkCount >= 0 && data.attachmentChunkCount <= 18 &&
+             data.attachmentRevisionId is string && data.attachmentRevisionId.size() <= 128 &&
+             data.archived is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSafetyLibraryFileChunk(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'libraryItemId', 'fileRevisionId',
+               'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'libraryItemId', 'fileRevisionId',
+               'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.libraryItemId) &&
+             isValidId(data.fileRevisionId) &&
+             data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 18 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < data.totalChunks &&
+             data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 680000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /safetyLibraryItems/{itemId} {
+      allow get: if isValidId(itemId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(itemId) &&
+                       incoming().userId == request.auth.uid &&
+                       (isWorkspaceManager(incoming().workspaceId) || isWorkspaceOwner(incoming().workspaceId)) &&
+                       isValidSafetyLibraryItem(incoming());
+
+      allow update: if isValidId(itemId) &&
+                       resource != null &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId)) &&
+                       isValidSafetyLibraryItem(incoming()) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(itemId) &&
+                       resource != null &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    match /safetyLibraryFileChunks/{chunkId} {
+      allow get: if isValidId(chunkId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(chunkId) &&
+                       incoming().userId == request.auth.uid &&
+                       (isWorkspaceManager(incoming().workspaceId) || isWorkspaceOwner(incoming().workspaceId)) &&
+                       isValidSafetyLibraryFileChunk(incoming());
+
+      allow update: if false;
+
+      allow delete: if isValidId(chunkId) &&
+                       resource != null &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ===== WORKSPACE REAL-TIME NOTIFICATIONS =====
+
+    function isValidWorkspaceNotification(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'actorUid', 'actorName', 'moduleKey', 'actionType',
+               'recordId', 'recordTitle', 'summaryText', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'actorUid', 'actorName', 'moduleKey', 'actionType',
+               'recordId', 'recordTitle', 'summaryText', 'createdAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 150 &&
+             data.moduleKey is string && data.moduleKey in [
+               'OBSERVATION', 'GOOD_PRACTICE', 'TBT', 'PERMIT', 'CHECKLIST',
+               'DAILY_MANPOWER', 'DAILY_PERMIT', 'KY', 'NEAR_MISS', 'CAPA',
+               'FIRST_AID', 'CERTIFICATE', 'SAFETY_LIBRARY', 'ORG_CHART', 'SITE_REFERENCE', 'WORKSPACE'
+             ] &&
+             data.actionType is string && data.actionType in ['UPLOADED', 'UPDATED', 'STATUS_CHANGED'] &&
+             data.recordId is string && data.recordId.size() <= 128 &&
+             data.recordTitle is string && data.recordTitle.size() >= 1 && data.recordTitle.size() <= 240 &&
+             data.summaryText is string && data.summaryText.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /workspaceNotifications/{notificationId} {
+      allow get: if isValidId(notificationId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(notificationId) &&
+                       isSignedIn() &&
+                       incoming().actorUid == request.auth.uid &&
+                       (
+                         isActiveWorkspaceMember(incoming().workspaceId) ||
+                         isWorkspaceManager(incoming().workspaceId) ||
+                         isWorkspaceOwner(incoming().workspaceId)
+                       ) &&
+                       isValidWorkspaceNotification(incoming());
+
+      allow update: if false;
+
+      allow delete: if isValidId(notificationId) &&
+                       resource != null &&
+                       (
+                         existing().actorUid == request.auth.uid ||
+                         isWorkspaceManager(existing().workspaceId) ||
+                         isWorkspaceOwner(existing().workspaceId)
+                       );
+    }
+
+    // ===== ZOHO-STYLE EMAIL PRE-APPROVAL ROSTER =====
+
+    function isValidWorkspacePreApproval(data, emailKey) {
+      return data.keys().hasAll([
+               'workspaceId', 'email', 'displayName', 'assignedRole', 'active',
+               'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'email', 'displayName', 'assignedRole', 'active',
+               'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.email is string && data.email == emailKey &&
+             data.displayName is string && data.displayName.size() <= 150 &&
+             data.assignedRole is string && data.assignedRole in ['OFFICER', 'FIRST_AIDER', 'MANAGER'] &&
+             data.active is bool &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /workspacePreApprovals/{emailKey} {
+      allow get: if isSignedIn() && isValidEmailKey(emailKey) && (
+        (request.auth.token.email is string && request.auth.token.email.lower() == emailKey) ||
+        (resource != null && (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId)))
+      );
+      allow list: if isSignedIn() && (
+        isWorkspaceManager(resource.data.workspaceId) ||
+        isWorkspaceOwner(resource.data.workspaceId)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidEmailKey(emailKey) &&
+                       isValidWorkspacePreApproval(incoming(), emailKey) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       (isWorkspaceManager(incoming().workspaceId) || isWorkspaceOwner(incoming().workspaceId));
+
+      allow update: if isSignedIn() &&
+                       isValidEmailKey(emailKey) &&
+                       resource != null &&
+                       isValidWorkspacePreApproval(incoming(), emailKey) &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId)) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt;
+
+      allow delete: if isSignedIn() &&
+                       isValidEmailKey(emailKey) &&
+                       resource != null &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ===== SITE ORGANIZATION CHART & SHARED CONTACT DIRECTORY =====
+
+    function isValidOrgChartNode(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'fullName', 'designation', 'department',
+               'parentNodeId', 'tierLevel', 'sortOrder', 'phoneNumber', 'whatsappNumber',
+               'email', 'siteZone', 'isEmergencyResponder', 'autoApproveLogin',
+               'autoApproveRole', 'notes', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'fullName', 'designation', 'department',
+               'parentNodeId', 'tierLevel', 'sortOrder', 'phoneNumber', 'whatsappNumber',
+               'email', 'siteZone', 'isEmergencyResponder', 'autoApproveLogin',
+               'autoApproveRole', 'notes', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 150 &&
+             data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 150 &&
+             data.department is string && data.department.size() >= 1 && data.department.size() <= 100 &&
+             data.parentNodeId is string && data.parentNodeId.size() <= 128 &&
+             data.tierLevel is int && data.tierLevel >= 0 && data.tierLevel <= 10 &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             data.phoneNumber is string && data.phoneNumber.size() <= 40 &&
+             data.whatsappNumber is string && data.whatsappNumber.size() <= 40 &&
+             data.email is string && data.email.size() <= 200 &&
+             data.siteZone is string && data.siteZone.size() <= 150 &&
+             data.isEmergencyResponder is bool &&
+             data.autoApproveLogin is bool &&
+             data.autoApproveRole is string && data.autoApproveRole in ['OFFICER', 'FIRST_AIDER', 'MANAGER'] &&
+             data.notes is string && data.notes.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /orgChartNodes/{nodeId} {
+      allow get: if isValidId(nodeId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(nodeId) &&
+                       incoming().userId == request.auth.uid &&
+                       (isWorkspaceManager(incoming().workspaceId) || isWorkspaceOwner(incoming().workspaceId)) &&
+                       isValidOrgChartNode(incoming());
+
+      allow update: if isValidId(nodeId) &&
+                       resource != null &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId)) &&
+                       isValidOrgChartNode(incoming()) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(nodeId) &&
+                       resource != null &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ===== HIRA, JSA & WMS SITE REFERENCE PDF DOCUMENTS =====
+
+    function isValidSiteReferenceDocument(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'uploadedBy', 'category', 'title',
+               'documentNumber', 'revisionNumber', 'activityOrArea', 'effectiveDateIso',
+               'notes', 'fileName', 'mimeType', 'fileSizeBytes', 'chunkCount',
+               'fileRevisionId', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'uploadedBy', 'category', 'title',
+               'documentNumber', 'revisionNumber', 'activityOrArea', 'effectiveDateIso',
+               'notes', 'fileName', 'mimeType', 'fileSizeBytes', 'chunkCount',
+               'fileRevisionId', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.uploadedBy is string && data.uploadedBy.size() >= 1 && data.uploadedBy.size() <= 150 &&
+             data.category is string && data.category in ['HIRA', 'JSA', 'WMS'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.documentNumber is string && data.documentNumber.size() <= 80 &&
+             data.revisionNumber is string && data.revisionNumber.size() <= 40 &&
+             data.activityOrArea is string && data.activityOrArea.size() <= 160 &&
+             data.effectiveDateIso is string && data.effectiveDateIso.size() <= 20 &&
+             data.notes is string && data.notes.size() <= 600 &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 220 &&
+             data.mimeType == 'application/pdf' &&
+             data.fileSizeBytes is int && data.fileSizeBytes > 0 && data.fileSizeBytes <= 8388608 &&
+             data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 20 &&
+             data.fileRevisionId is string && data.fileRevisionId.size() >= 6 && data.fileRevisionId.size() <= 64 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /siteReferenceDocuments/{docId} {
+      allow get: if isValidId(docId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(docId) &&
+                       incoming().userId == request.auth.uid &&
+                       (isWorkspaceManager(incoming().workspaceId) || isWorkspaceOwner(incoming().workspaceId)) &&
+                       isValidSiteReferenceDocument(incoming());
+
+      allow update: if isValidId(docId) &&
+                       resource != null &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId)) &&
+                       isValidSiteReferenceDocument(incoming()) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(docId) &&
+                       resource != null &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    function isValidSiteReferenceFileChunk(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'documentId', 'fileRevisionId',
+               'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'documentId', 'fileRevisionId',
+               'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.documentId) &&
+             data.fileRevisionId is string && data.fileRevisionId.size() >= 6 && data.fileRevisionId.size() <= 64 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 20 &&
+             data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 20 &&
+             data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 900000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /siteReferenceFileChunks/{chunkId} {
+      allow get: if isValidId(chunkId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(chunkId) &&
+                       incoming().userId == request.auth.uid &&
+                       (isWorkspaceManager(incoming().workspaceId) || isWorkspaceOwner(incoming().workspaceId)) &&
+                       isValidSiteReferenceFileChunk(incoming());
+
+      allow update: if false;
+
+      allow delete: if isValidId(chunkId) &&
+                       resource != null &&
+                       (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ===== REAL-TIME PARALLEL APP UPDATE BROADCAST (SUPER-ADMIN ONLY WRITES) =====
+
+    function isValidAppReleaseConfig(data) {
+      return data.keys().hasAll([
+               'latestVersionCode', 'latestVersionName', 'minSupportedVersionCode',
+               'releaseTitle', 'releaseNotes', 'updateUrl', 'forceUpdate',
+               'publishedByEmail', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'latestVersionCode', 'latestVersionName', 'minSupportedVersionCode',
+               'releaseTitle', 'releaseNotes', 'updateUrl', 'forceUpdate',
+               'publishedByEmail', 'updatedAt'
+             ]) &&
+             data.latestVersionCode is int && data.latestVersionCode >= 1 && data.latestVersionCode <= 100000 &&
+             data.latestVersionName is string && data.latestVersionName.size() >= 1 && data.latestVersionName.size() <= 40 &&
+             data.minSupportedVersionCode is int && data.minSupportedVersionCode >= 1 && data.minSupportedVersionCode <= data.latestVersionCode &&
+             data.releaseTitle is string && data.releaseTitle.size() >= 1 && data.releaseTitle.size() <= 120 &&
+             data.releaseNotes is string && data.releaseNotes.size() <= 2000 &&
+             data.updateUrl is string && data.updateUrl.size() <= 500 &&
+             (data.updateUrl == '' || data.updateUrl.matches('^https://.*')) &&
+             data.forceUpdate is bool &&
+             data.publishedByEmail is string && data.publishedByEmail.size() >= 3 && data.publishedByEmail.size() <= 200 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /appReleases/{releaseId} {
+      allow get: if isSignedIn() && releaseId == 'current';
+      allow list: if false;
+      allow create, update: if isPlatformSuperAdmin() &&
+                               releaseId == 'current' &&
+                               isValidAppReleaseConfig(incoming());
+      allow delete: if false;
+    }
+  }
+}

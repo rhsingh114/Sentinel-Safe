@@ -1,0 +1,6 @@
+{
+  "name": "Sentinel Safe",
+  "description": "Universal Site EHS Management Suite with real-time team workspaces, observations, permits, K.Y. hazard assessments, daily manpower & permit logs, near miss/CAPA, first aid, TPI/PPE certificates, and bilingual safety library.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
