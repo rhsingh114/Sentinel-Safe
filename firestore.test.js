@@ -41,11 +41,11 @@ describe("Sentinel Safe Firestore Security Rules", () => {
     }
   });
 
-  function dbFor(uid, email = null) {
+  function dbFor(uid, email = null, emailVerified = true) {
     if (!uid) {
       return testEnv.unauthenticatedContext().firestore(DATABASE_ID);
     }
-    const tokenOptions = email ? { email } : {};
+    const tokenOptions = email ? { email, email_verified: emailVerified } : {};
     return testEnv.authenticatedContext(uid, tokenOptions).firestore(DATABASE_ID);
   }
 
@@ -716,9 +716,11 @@ describe("Sentinel Safe Firestore Security Rules", () => {
   test("appReleases/current: Super-Admin-only broadcast writes, HTTPS URL validation, signed-in reads", async () => {
     const adminCtx = testEnv.authenticatedContext("platform_admin_uid", {
       email: "rhsingh411@gmail.com",
+      email_verified: true,
     });
     const officerCtx = testEnv.authenticatedContext(OFFICER_UID, {
       email: "officer@site.com",
+      email_verified: true,
     });
     const unauthCtx = testEnv.unauthenticatedContext();
 
@@ -816,5 +818,962 @@ describe("Sentinel Safe Firestore Security Rules", () => {
 
     // Manager CAN delete any workspace notification
     await assertSucceeds(superDb.collection("workspaceNotifications").doc("ntf_manager_1").delete());
+  });
+
+  // =========================================================================
+  // PHASE 2 MULTI-COMPANY RBAC, TENANT ISOLATION, SOFT-DELETE & AUDIT TESTS
+  // =========================================================================
+
+  const COMP_A = "comp_apex_ehs";
+  const COMP_B = "comp_beta_build";
+  const SITE_A1 = "site_pune_fab";
+  const SITE_A2 = "site_chennai_plant";
+  const SITE_B1 = "site_mumbai_depot";
+
+  const PLATFORM_ADMIN_UID = "platform_super_admin_uid";
+  const COMP_A_ADMIN_UID = "comp_a_admin_uid";
+  const COMP_A_VIEWER_UID = "comp_a_viewer_uid";
+  const COMP_B_ADMIN_UID = "comp_b_admin_uid";
+  const SITE_A1_MGR_UID = "site_a1_ehs_mgr_uid";
+  const SITE_A1_OFF_UID = "site_a1_officer_uid";
+  const SITE_A1_OFF2_UID = "site_a1_officer2_uid";
+  const SITE_A1_VIEWER_UID = "site_a1_viewer_uid";
+  const SITE_A2_MGR_UID = "site_a2_ehs_mgr_uid";
+
+  async function seedMultiCompanyWorld() {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore(DATABASE_ID);
+      const now = recentTimestamp(5000);
+
+      // Platform Super Admin registry entry
+      await db.collection("platformAdmins").doc(PLATFORM_ADMIN_UID).set({
+        uid: PLATFORM_ADMIN_UID,
+        email: "platform.admin@sentinelsafe.io",
+        displayName: "Platform Super Admin",
+        active: true,
+        grantedByUid: PLATFORM_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Company A & Company B
+      await db.collection("companies").doc(COMP_A).set({
+        companyId: COMP_A,
+        companyName: "Apex Cleanroom Systems",
+        displayName: "Apex EHS",
+        industry: "Semiconductor Cleanroom",
+        status: "ACTIVE",
+        createdByUid: PLATFORM_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection("companies").doc(COMP_B).set({
+        companyId: COMP_B,
+        companyName: "Beta Infrastructure Ltd",
+        displayName: "Beta Infra",
+        industry: "Industrial Construction",
+        status: "ACTIVE",
+        createdByUid: PLATFORM_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Company-level admins & viewer
+      await db.collection("companies").doc(COMP_A).collection("admins").doc(COMP_A_ADMIN_UID).set({
+        uid: COMP_A_ADMIN_UID,
+        companyId: COMP_A,
+        email: "admin@apex.com",
+        displayName: "Apex Company Admin",
+        role: "COMPANY_ADMIN",
+        status: "APPROVED",
+        assignedByUid: PLATFORM_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection("companies").doc(COMP_A).collection("admins").doc(COMP_A_VIEWER_UID).set({
+        uid: COMP_A_VIEWER_UID,
+        companyId: COMP_A,
+        email: "auditor@apex.com",
+        displayName: "Apex Corporate Viewer",
+        role: "VIEWER",
+        status: "APPROVED",
+        assignedByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection("companies").doc(COMP_B).collection("admins").doc(COMP_B_ADMIN_UID).set({
+        uid: COMP_B_ADMIN_UID,
+        companyId: COMP_B,
+        email: "admin@beta.com",
+        displayName: "Beta Company Admin",
+        role: "COMPANY_ADMIN",
+        status: "APPROVED",
+        assignedByUid: PLATFORM_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Sites under Company A and Company B
+      await db.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).set({
+        siteId: SITE_A1,
+        companyId: COMP_A,
+        siteName: "Pune Fab Phase 1",
+        siteLocation: "Pune, India",
+        status: "ACTIVE",
+        createdByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A2).set({
+        siteId: SITE_A2,
+        companyId: COMP_A,
+        siteName: "Chennai Cleanroom Plant",
+        siteLocation: "Chennai, India",
+        status: "ACTIVE",
+        createdByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection("companies").doc(COMP_B).collection("sites").doc(SITE_B1).set({
+        siteId: SITE_B1,
+        companyId: COMP_B,
+        siteName: "Mumbai Logistics Depot",
+        siteLocation: "Mumbai, India",
+        status: "ACTIVE",
+        createdByUid: COMP_B_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Site A1 members (EHS Manager, Safety Officer w/ First-Aid capability, Officer 2, Viewer)
+      const siteA1Members = db.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("members");
+      await siteA1Members.doc(SITE_A1_MGR_UID).set({
+        uid: SITE_A1_MGR_UID,
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        email: "mgr.a1@apex.com",
+        displayName: "Site A1 EHS Manager",
+        role: "EHS_MANAGER",
+        status: "APPROVED",
+        capabilities: [],
+        canLogFirstAid: true,
+        legacyRole: "MANAGER",
+        approvedByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await siteA1Members.doc(SITE_A1_OFF_UID).set({
+        uid: SITE_A1_OFF_UID,
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        email: "officer1.a1@apex.com",
+        displayName: "Site A1 Safety Officer (First Aider)",
+        role: "SAFETY_OFFICER",
+        status: "APPROVED",
+        capabilities: ["FIRST_AIDER"],
+        canLogFirstAid: true,
+        legacyRole: "FIRST_AIDER",
+        approvedByUid: SITE_A1_MGR_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await siteA1Members.doc(SITE_A1_OFF2_UID).set({
+        uid: SITE_A1_OFF2_UID,
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        email: "officer2.a1@apex.com",
+        displayName: "Site A1 Officer Two",
+        role: "SAFETY_OFFICER",
+        status: "APPROVED",
+        capabilities: [],
+        canLogFirstAid: true,
+        legacyRole: "OFFICER",
+        approvedByUid: SITE_A1_MGR_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await siteA1Members.doc(SITE_A1_VIEWER_UID).set({
+        uid: SITE_A1_VIEWER_UID,
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        email: "viewer.a1@apex.com",
+        displayName: "Client HSE Auditor",
+        role: "VIEWER",
+        status: "APPROVED",
+        capabilities: [],
+        canLogFirstAid: false,
+        approvedByUid: SITE_A1_MGR_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Site A2 EHS Manager
+      await db
+        .collection("companies").doc(COMP_A)
+        .collection("sites").doc(SITE_A2)
+        .collection("members").doc(SITE_A2_MGR_UID)
+        .set({
+          uid: SITE_A2_MGR_UID,
+          companyId: COMP_A,
+          siteId: SITE_A2,
+          email: "mgr.a2@apex.com",
+          displayName: "Site A2 EHS Manager",
+          role: "EHS_MANAGER",
+          status: "APPROVED",
+          capabilities: [],
+          canLogFirstAid: true,
+          approvedByUid: COMP_A_ADMIN_UID,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+      // Seed active observation in Company A / Site A1
+      await db
+        .collection("companies").doc(COMP_A)
+        .collection("sites").doc(SITE_A1)
+        .collection("observations").doc("obs_a1_001")
+        .set({
+          companyId: COMP_A,
+          siteId: SITE_A1,
+          userId: SITE_A1_OFF_UID,
+          description: "Unsecured cable tray near AHU room",
+          status: "OPEN",
+          isDeleted: false,
+          deletedAt: null,
+          deletedBy: "",
+          deletionReason: "",
+          createdAt: now,
+          updatedAt: now,
+        });
+    });
+  }
+
+  test("Phase 2 [T1 & T2]: Unauthenticated & cross-company access are strictly denied", async () => {
+    await testEnv.clearFirestore();
+    await seedMultiCompanyWorld();
+    const anonDb = dbFor(null);
+    const compBAdminDb = dbFor(COMP_B_ADMIN_UID, "admin@beta.com");
+    const compAAdminDb = dbFor(COMP_A_ADMIN_UID, "admin@apex.com");
+
+    // Unauthenticated denied everywhere in multi-company tree
+    await assertFails(anonDb.collection("companies").doc(COMP_A).get());
+    await assertFails(anonDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).get());
+    await assertFails(
+      anonDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").get()
+    );
+
+    // Company B Admin CANNOT read Company A profile, sites, observations, reports, or audit logs
+    await assertFails(compBAdminDb.collection("companies").doc(COMP_A).get());
+    await assertFails(compBAdminDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).get());
+    await assertFails(
+      compBAdminDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").get()
+    );
+    await assertFails(
+      compBAdminDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").get()
+    );
+    await assertFails(compBAdminDb.collection("companies").doc(COMP_A).collection("auditLogs").get());
+
+    // Company B Admin CANNOT create a site or record under Company A
+    const now = recentTimestamp();
+    await assertFails(
+      compBAdminDb.collection("companies").doc(COMP_A).collection("sites").doc("site_hijack").set({
+        siteId: "site_hijack",
+        companyId: COMP_A,
+        siteName: "Hijacked Site",
+        siteLocation: "Nowhere",
+        status: "ACTIVE",
+        createdByUid: COMP_B_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Company A Admin CAN read own company, sites, and site observations
+    await assertSucceeds(compAAdminDb.collection("companies").doc(COMP_A).get());
+    await assertSucceeds(compAAdminDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).get());
+    await assertSucceeds(
+      compAAdminDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").get()
+    );
+  });
+
+  test("Phase 2 [T3]: Cross-site isolation denies Site A2 manager from reading or writing Site A1 data", async () => {
+    await testEnv.clearFirestore();
+    await seedMultiCompanyWorld();
+    const now = recentTimestamp();
+    const siteA2MgrDb = dbFor(SITE_A2_MGR_UID, "mgr.a2@apex.com");
+    const siteA1MgrDb = dbFor(SITE_A1_MGR_UID, "mgr.a1@apex.com");
+
+    // Site A2 Manager CANNOT read Site A1 profile, members, observations, or auditLogs
+    await assertFails(siteA2MgrDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).get());
+    await assertFails(
+      siteA2MgrDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").get()
+    );
+    await assertFails(
+      siteA2MgrDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").get()
+    );
+
+    // Site A2 Manager CANNOT create records inside Site A1
+    await assertFails(
+      siteA2MgrDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_cross_site").set({
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        userId: SITE_A2_MGR_UID,
+        description: "Unauthorized cross-site insert",
+        status: "OPEN",
+        isDeleted: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Site A1 Manager CAN read Site A1 observations
+    await assertSucceeds(
+      siteA1MgrDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").get()
+    );
+  });
+
+  test("Phase 2 [T4]: Legacy userMemberships pointer spoofing and non-workspace record creation are denied", async () => {
+    await testEnv.clearFirestore();
+    await seedWorkspace();
+    const now = recentTimestamp();
+    const officerDb = dbFor(OFFICER_UID, "officer1@site.com");
+    const outsiderDb = dbFor(OUTSIDER_UID, "outsider@other.com");
+
+    // Officer CANNOT spoof userMemberships role to MANAGER or SUPERUSER
+    await assertFails(
+      officerDb.collection("userMemberships").doc(OFFICER_UID).set({
+        uid: OFFICER_UID,
+        workspaceId: WS_ID,
+        role: "SUPERUSER",
+        status: "APPROVED",
+        updatedAt: now,
+      })
+    );
+
+    // Outsider CANNOT attach themselves to WS_ID via userMemberships
+    await assertFails(
+      outsiderDb.collection("userMemberships").doc(OUTSIDER_UID).set({
+        uid: OUTSIDER_UID,
+        workspaceId: WS_ID,
+        role: "OFFICER",
+        status: "APPROVED",
+        updatedAt: now,
+      })
+    );
+
+    // Officer CAN mirror exact verified membership (OFFICER + APPROVED)
+    await assertSucceeds(
+      officerDb.collection("userMemberships").doc(OFFICER_UID).set({
+        uid: OFFICER_UID,
+        workspaceId: WS_ID,
+        role: "OFFICER",
+        status: "APPROVED",
+        updatedAt: now,
+      })
+    );
+
+    // Outsider CANNOT create legacy observation with blank or solo workspaceId
+    await assertFails(
+      outsiderDb.collection("observations").doc("obs_solo_bypass").set({
+        workspaceId: OUTSIDER_UID,
+        userId: OUTSIDER_UID,
+        submittedByName: "Outsider",
+        serialNumber: 1,
+        observationDate: "2026-12-08",
+        observationType: "UNSAFE_CONDITION",
+        openPhotoIds: [],
+        description: "Solo bypass attempt",
+        category: "Housekeeping",
+        areaLocation: "Zone X",
+        subcontractorName: "",
+        responsiblePerson: "",
+        correctiveMeasure: "",
+        closingPhotoIds: [],
+        complianceDate: "",
+        status: "OPEN",
+        reportedBy: "Outsider",
+        remarks: "",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  });
+
+  test("Phase 2 [T5]: Role escalation, Company Admin assigning admin roles, unverified email, and Platform Super Admin tenant isolation", async () => {
+    await testEnv.clearFirestore();
+    await seedMultiCompanyWorld();
+    const now = recentTimestamp();
+
+    const platformDb = dbFor(PLATFORM_ADMIN_UID, "platform.admin@sentinelsafe.io");
+    const compAAdminDb = dbFor(COMP_A_ADMIN_UID, "admin@apex.com");
+    const siteA1MgrDb = dbFor(SITE_A1_MGR_UID, "mgr.a1@apex.com");
+    const officerDb = dbFor(SITE_A1_OFF_UID, "officer1.a1@apex.com");
+    const unverifiedSuperDb = dbFor("spoof_uid", SUPER_ADMIN_EMAIL, false);
+
+    // Unverified email claim matching bootstrap admin email CANNOT act as Platform Super Admin
+    await assertFails(
+      unverifiedSuperDb.collection("companies").doc("comp_spoof").set({
+        companyId: "comp_spoof",
+        companyName: "Spoofed Corp",
+        status: "ACTIVE",
+        createdByUid: "spoof_uid",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Company Admin CANNOT assign COMPANY_ADMIN to another user or themselves
+    await assertFails(
+      compAAdminDb.collection("companies").doc(COMP_A).collection("admins").doc("new_admin_uid").set({
+        uid: "new_admin_uid",
+        companyId: COMP_A,
+        email: "co.admin@apex.com",
+        displayName: "Unauthorized Co-Admin",
+        role: "COMPANY_ADMIN",
+        status: "APPROVED",
+        assignedByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      compAAdminDb.collection("companies").doc(COMP_A).collection("admins").doc(COMP_A_VIEWER_UID).update({
+        role: "COMPANY_ADMIN",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+    await assertFails(
+      compAAdminDb.collection("platformAdmins").doc(COMP_A_ADMIN_UID).set({
+        uid: COMP_A_ADMIN_UID,
+        email: "admin@apex.com",
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Platform Super Admin CAN assign COMPANY_ADMIN
+    await assertSucceeds(
+      platformDb.collection("companies").doc(COMP_A).collection("admins").doc("new_admin_uid").set({
+        uid: "new_admin_uid",
+        companyId: COMP_A,
+        email: "co.admin@apex.com",
+        displayName: "Approved Co-Admin",
+        role: "COMPANY_ADMIN",
+        status: "APPROVED",
+        assignedByUid: PLATFORM_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Platform Super Admin does NOT get implicit access to tenant site operational EHS records
+    await assertFails(
+      platformDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").get()
+    );
+    await assertFails(
+      platformDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_platform_write").set({
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        userId: PLATFORM_ADMIN_UID,
+        description: "Platform admin should not write site EHS records",
+        isDeleted: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Safety Officer CANNOT promote self to EHS_MANAGER
+    await assertFails(
+      officerDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("members").doc(SITE_A1_OFF_UID).update({
+        role: "EHS_MANAGER",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+
+    // Site EHS Manager CANNOT assign another EHS_MANAGER
+    await assertFails(
+      siteA1MgrDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("members").doc("new_mgr_uid").set({
+        uid: "new_mgr_uid",
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        email: "new.mgr@apex.com",
+        displayName: "Unauthorized Manager",
+        role: "EHS_MANAGER",
+        status: "APPROVED",
+        approvedByUid: SITE_A1_MGR_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  });
+
+  test("Phase 2 [T6]: Viewer has strictly read-only access and is denied all write operations", async () => {
+    await testEnv.clearFirestore();
+    await seedMultiCompanyWorld();
+    const now = recentTimestamp();
+    const siteViewerDb = dbFor(SITE_A1_VIEWER_UID, "viewer.a1@apex.com");
+    const compViewerDb = dbFor(COMP_A_VIEWER_UID, "auditor@apex.com");
+
+    // Both Company Viewer and Site Viewer CAN read authorized records
+    await assertSucceeds(
+      siteViewerDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").get()
+    );
+    await assertSucceeds(
+      compViewerDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").get()
+    );
+
+    // Site Viewer CANNOT create, update, soft-delete, or delete observations
+    await assertFails(
+      siteViewerDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_viewer").set({
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        userId: SITE_A1_VIEWER_UID,
+        description: "Viewer attempt",
+        isDeleted: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      siteViewerDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").update({
+        status: "CLOSED",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+    await assertFails(
+      siteViewerDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").update({
+        isDeleted: true,
+        deletedAt: now,
+        deletedBy: SITE_A1_VIEWER_UID,
+        deletionReason: "Viewer attempting soft delete",
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      siteViewerDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").delete()
+    );
+
+    // Viewer CANNOT create audit logs or modify company reports
+    await assertFails(
+      compViewerDb.collection("companies").doc(COMP_A).collection("reports").doc("rep_viewer").set({
+        companyId: COMP_A,
+        siteId: "",
+        userId: COMP_A_VIEWER_UID,
+        isDeleted: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      siteViewerDb.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("auditLogs").doc("log_viewer").set({
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        entityType: "observations",
+        recordId: "obs_a1_001",
+        action: "CREATE",
+        actorUid: SITE_A1_VIEWER_UID,
+        actorEmail: "viewer.a1@apex.com",
+        actorRole: "VIEWER",
+        previousValuesJson: "{}",
+        updatedValuesJson: "{}",
+        reason: "",
+        timestamp: now,
+      })
+    );
+  });
+
+  test("Phase 2 [T7]: Safety Officer is denied administrative actions and HIRA/JSA/WMS writes while retaining field & First-Aid logging", async () => {
+    await testEnv.clearFirestore();
+    await seedMultiCompanyWorld();
+    const now = recentTimestamp();
+    const officer1Db = dbFor(SITE_A1_OFF_UID, "officer1.a1@apex.com");
+    const officer2Db = dbFor(SITE_A1_OFF2_UID, "officer2.a1@apex.com");
+
+    // Safety Officer (with First-Aid capability) CAN create First Aid & Observation records
+    await assertSucceeds(
+      officer1Db.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("firstAidRecords").doc("fa_001").set({
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        userId: SITE_A1_OFF_UID,
+        injuredPersonName: "Worker A",
+        treatmentGiven: "Antiseptic dressing",
+        isDeleted: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Safety Officer CANNOT write HIRA/JSA/WMS or Safety Library controlled documents
+    await assertFails(
+      officer1Db.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("siteReferenceDocuments").doc("hira_001").set({
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        userId: SITE_A1_OFF_UID,
+        category: "HIRA",
+        title: "Unauthorized HIRA",
+        isDeleted: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Safety Officer CANNOT edit another officer's observation
+    await assertFails(
+      officer2Db.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001").update({
+        status: "CLOSED",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+
+    // Safety Officer CANNOT create sites or add members
+    await assertFails(
+      officer1Db.collection("companies").doc(COMP_A).collection("sites").doc("site_unauth").set({
+        siteId: "site_unauth",
+        companyId: COMP_A,
+        siteName: "Rogue Site",
+        siteLocation: "Nowhere",
+        status: "ACTIVE",
+        createdByUid: SITE_A1_OFF_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertFails(
+      officer1Db.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("members").doc("rogue_member").set({
+        uid: "rogue_member",
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        email: "rogue@apex.com",
+        displayName: "Rogue",
+        role: "SAFETY_OFFICER",
+        status: "APPROVED",
+        approvedByUid: SITE_A1_OFF_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  });
+
+  test("Phase 2 [T8]: Company Admin can manage own company sites, non-admin staff, and company viewers, but NOT company status or other companies", async () => {
+    await testEnv.clearFirestore();
+    await seedMultiCompanyWorld();
+    const now = recentTimestamp();
+    const compAAdminDb = dbFor(COMP_A_ADMIN_UID, "admin@apex.com");
+
+    // CAN create new site inside own company
+    await assertSucceeds(
+      compAAdminDb.collection("companies").doc(COMP_A).collection("sites").doc("site_a3_hyd").set({
+        siteId: "site_a3_hyd",
+        companyId: COMP_A,
+        siteName: "Hyderabad Cleanroom",
+        siteLocation: "Hyderabad, India",
+        status: "ACTIVE",
+        createdByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // CAN update own company branding/name
+    await assertSucceeds(
+      compAAdminDb.collection("companies").doc(COMP_A).update({
+        displayName: "Apex Cleanroom Global",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+
+    // CANNOT suspend or alter company lifecycle status (Platform Super Admin only)
+    await assertFails(
+      compAAdminDb.collection("companies").doc(COMP_A).update({
+        status: "SUSPENDED",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+
+    // CAN assign a Company-level VIEWER
+    await assertSucceeds(
+      compAAdminDb.collection("companies").doc(COMP_A).collection("admins").doc("corp_viewer_2").set({
+        uid: "corp_viewer_2",
+        companyId: COMP_A,
+        email: "vp.hse@apex.com",
+        displayName: "VP HSE",
+        role: "VIEWER",
+        status: "APPROVED",
+        assignedByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // CANNOT manage Company B
+    await assertFails(
+      compAAdminDb.collection("companies").doc(COMP_B).update({
+        displayName: "Tampered Beta",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+  });
+
+  test("Phase 2 [T9]: High-entropy expiring invites deny expired, exhausted, short, and admin-role tokens", async () => {
+    await testEnv.clearFirestore();
+    await seedMultiCompanyWorld();
+    const now = recentTimestamp();
+    const futureExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const pastExpiry = new Date(Date.now() - 60 * 60 * 1000);
+
+    const compAAdminDb = dbFor(COMP_A_ADMIN_UID, "admin@apex.com");
+    const joinerDb = dbFor("joiner_uid", "new.officer@apex.com");
+
+    const validToken = "Ab9Xk2Pq7Lm4Nr8Vw5Yz";
+    const expiredToken = "Ex9Xk2Pq7Lm4Nr8Vw5Yz";
+    const maxedToken = "Mx9Xk2Pq7Lm4Nr8Vw5Yz";
+
+    // Short (< 16 char) token is DENIED
+    await assertFails(
+      compAAdminDb.collection("companies").doc(COMP_A).collection("invites").doc("SHORT1").set({
+        token: "SHORT1",
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        assignedRole: "SAFETY_OFFICER",
+        active: true,
+        expiresAt: futureExpiry,
+        maxUses: 5,
+        usedCount: 0,
+        createdByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Invite assigning COMPANY_ADMIN is DENIED
+    await assertFails(
+      compAAdminDb.collection("companies").doc(COMP_A).collection("invites").doc(validToken).set({
+        token: validToken,
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        assignedRole: "COMPANY_ADMIN",
+        active: true,
+        expiresAt: futureExpiry,
+        maxUses: 1,
+        usedCount: 0,
+        createdByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Valid high-entropy expiring invite succeeds
+    await assertSucceeds(
+      compAAdminDb.collection("companies").doc(COMP_A).collection("invites").doc(validToken).set({
+        token: validToken,
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        assignedRole: "SAFETY_OFFICER",
+        active: true,
+        expiresAt: futureExpiry,
+        maxUses: 3,
+        usedCount: 0,
+        createdByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Seed expired and usage-exhausted invites
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore(DATABASE_ID);
+      await db.collection("companies").doc(COMP_A).collection("invites").doc(expiredToken).set({
+        token: expiredToken,
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        assignedRole: "SAFETY_OFFICER",
+        active: true,
+        expiresAt: pastExpiry,
+        maxUses: 3,
+        usedCount: 0,
+        createdByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection("companies").doc(COMP_A).collection("invites").doc(maxedToken).set({
+        token: maxedToken,
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        assignedRole: "SAFETY_OFFICER",
+        active: true,
+        expiresAt: futureExpiry,
+        maxUses: 1,
+        usedCount: 1,
+        createdByUid: COMP_A_ADMIN_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    // Verified joiner CAN read valid active non-expired token
+    await assertSucceeds(joinerDb.collection("companies").doc(COMP_A).collection("invites").doc(validToken).get());
+
+    // Verified joiner is DENIED expired token and usage-exhausted token
+    await assertFails(joinerDb.collection("companies").doc(COMP_A).collection("invites").doc(expiredToken).get());
+    await assertFails(joinerDb.collection("companies").doc(COMP_A).collection("invites").doc(maxedToken).get());
+  });
+
+  test("Phase 2 [T11]: Permanent EHS record deletion is denied for ALL roles; soft-delete & restore preserve original fields", async () => {
+    await testEnv.clearFirestore();
+    await seedMultiCompanyWorld();
+    const now = recentTimestamp();
+
+    const platformDb = dbFor(PLATFORM_ADMIN_UID, "platform.admin@sentinelsafe.io");
+    const compAAdminDb = dbFor(COMP_A_ADMIN_UID, "admin@apex.com");
+    const siteA1MgrDb = dbFor(SITE_A1_MGR_UID, "mgr.a1@apex.com");
+    const officer1Db = dbFor(SITE_A1_OFF_UID, "officer1.a1@apex.com");
+    const viewerDb = dbFor(SITE_A1_VIEWER_UID, "viewer.a1@apex.com");
+
+    const obsPath = (db) =>
+      db.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("observations").doc("obs_a1_001");
+
+    // Permanent delete() DENIED for ALL 5 roles
+    await assertFails(platformDb.doc(`companies/${COMP_A}/sites/${SITE_A1}/observations/obs_a1_001`).delete());
+    await assertFails(obsPath(compAAdminDb).delete());
+    await assertFails(obsPath(siteA1MgrDb).delete());
+    await assertFails(obsPath(officer1Db).delete());
+    await assertFails(obsPath(viewerDb).delete());
+
+    // Soft-delete WITHOUT deletionReason (>= 3 chars) is DENIED
+    await assertFails(
+      obsPath(officer1Db).update({
+        isDeleted: true,
+        deletedAt: now,
+        deletedBy: SITE_A1_OFF_UID,
+        deletionReason: "",
+        updatedAt: now,
+      })
+    );
+
+    // Soft-delete that attempts to wipe/alter original description is DENIED
+    await assertFails(
+      obsPath(officer1Db).update({
+        description: "Wiped description",
+        isDeleted: true,
+        deletedAt: now,
+        deletedBy: SITE_A1_OFF_UID,
+        deletionReason: "Duplicate submission",
+        updatedAt: now,
+      })
+    );
+
+    // Valid soft-delete by creator within 24h SUCCEEDS while preserving original fields
+    await assertSucceeds(
+      obsPath(officer1Db).update({
+        isDeleted: true,
+        deletedAt: now,
+        deletedBy: SITE_A1_OFF_UID,
+        deletionReason: "Duplicate entry logged by mistake",
+        updatedAt: now,
+      })
+    );
+
+    // Safety Officer CANNOT restore a soft-deleted record (EHS Manager / Company Admin only)
+    await assertFails(
+      obsPath(officer1Db).update({
+        isDeleted: false,
+        restoredAt: recentTimestamp(200),
+        restoredBy: SITE_A1_OFF_UID,
+        restoreReason: "Trying to restore myself",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+
+    // Site EHS Manager CAN restore soft-deleted record with valid restoreReason
+    await assertSucceeds(
+      obsPath(siteA1MgrDb).update({
+        isDeleted: false,
+        restoredAt: recentTimestamp(200),
+        restoredBy: SITE_A1_MGR_UID,
+        restoreReason: "Verified valid hazard after field walkdown",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+  });
+
+  test("Phase 2 [T12]: Audit trail logs are strictly append-only (no update/delete by any role) and validate actor/reason", async () => {
+    await testEnv.clearFirestore();
+    await seedMultiCompanyWorld();
+    const now = recentTimestamp();
+
+    const platformDb = dbFor(PLATFORM_ADMIN_UID, "platform.admin@sentinelsafe.io");
+    const compAAdminDb = dbFor(COMP_A_ADMIN_UID, "admin@apex.com");
+    const siteA1MgrDb = dbFor(SITE_A1_MGR_UID, "mgr.a1@apex.com");
+    const officer1Db = dbFor(SITE_A1_OFF_UID, "officer1.a1@apex.com");
+
+    const siteLogs = (db) =>
+      db.collection("companies").doc(COMP_A).collection("sites").doc(SITE_A1).collection("auditLogs");
+
+    // Spoofing actorUid is DENIED
+    await assertFails(
+      siteLogs(officer1Db).doc("log_spoof").set({
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        entityType: "observations",
+        recordId: "obs_a1_001",
+        action: "SOFT_DELETE",
+        actorUid: SITE_A1_MGR_UID,
+        actorEmail: "mgr.a1@apex.com",
+        actorRole: "EHS_MANAGER",
+        previousValuesJson: "{\"status\":\"OPEN\"}",
+        updatedValuesJson: "{\"isDeleted\":true}",
+        reason: "Spoofed actor",
+        timestamp: now,
+      })
+    );
+
+    // Missing reason on SOFT_DELETE audit log is DENIED
+    await assertFails(
+      siteLogs(officer1Db).doc("log_no_reason").set({
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        entityType: "observations",
+        recordId: "obs_a1_001",
+        action: "SOFT_DELETE",
+        actorUid: SITE_A1_OFF_UID,
+        actorEmail: "officer1.a1@apex.com",
+        actorRole: "SAFETY_OFFICER",
+        previousValuesJson: "{\"status\":\"OPEN\"}",
+        updatedValuesJson: "{\"isDeleted\":true}",
+        reason: "",
+        timestamp: now,
+      })
+    );
+
+    // Valid append-only audit log creation SUCCEEDS
+    await assertSucceeds(
+      siteLogs(siteA1MgrDb).doc("log_valid_001").set({
+        companyId: COMP_A,
+        siteId: SITE_A1,
+        entityType: "observations",
+        recordId: "obs_a1_001",
+        action: "SOFT_DELETE",
+        actorUid: SITE_A1_MGR_UID,
+        actorEmail: "mgr.a1@apex.com",
+        actorRole: "EHS_MANAGER",
+        previousValuesJson: "{\"status\":\"OPEN\",\"isDeleted\":false}",
+        updatedValuesJson: "{\"status\":\"OPEN\",\"isDeleted\":true}",
+        reason: "Duplicate submission verified by EHS Manager",
+        clientSource: "android-client-untrusted",
+        timestamp: now,
+      })
+    );
+
+    // Updating or deleting auditLogs is DENIED for ALL roles (including Company Admin & Platform Super Admin)
+    await assertFails(
+      siteLogs(siteA1MgrDb).doc("log_valid_001").update({ reason: "Tampered reason" })
+    );
+    await assertFails(
+      siteLogs(compAAdminDb).doc("log_valid_001").update({ reason: "Admin tampered reason" })
+    );
+    await assertFails(siteLogs(siteA1MgrDb).doc("log_valid_001").delete());
+    await assertFails(siteLogs(compAAdminDb).doc("log_valid_001").delete());
+    await assertFails(siteLogs(platformDb).doc("log_valid_001").delete());
   });
 });

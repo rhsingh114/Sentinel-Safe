@@ -3,7 +3,7 @@ package com.example.data.updates
 import android.content.Context
 import android.util.Log
 import androidx.annotation.Keep
-import com.example.R
+import com.example.data.firestore.FirestoreInstanceProvider
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -36,9 +36,7 @@ data class AppReleaseConfig(
 
 class AppReleaseRepository(appContext: Context) {
 
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
-        appContext.getString(R.string.firestore_database_id)
-    )
+    private val db: FirebaseFirestore = FirestoreInstanceProvider.get(appContext)
 
     private val currentReleaseRef
         get() = db.collection(COLLECTION_APP_RELEASES).document(DOC_CURRENT)

@@ -12,5 +12,4 @@
     <cache-path name="safety_library_cache" path="safety_library_cache/" />
     <cache-path name="site_references" path="site_references/" />
     <cache-path name="shared_documents" path="shared_documents/" />
-    <cache-path name="cache_root" path="." />
 </paths>

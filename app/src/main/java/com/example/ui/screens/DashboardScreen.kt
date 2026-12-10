@@ -89,7 +89,10 @@ enum class SentinelRoute(val label: String) {
     HIRA_JSA_WMS("HIRA, JSA & WMS"),
     REPORTS("Reports & Exports"),
     TEAM_CONSOLE("Team & Access"),
-    SITE_PROFILE("Site Profile")
+    SITE_PROFILE("Site Profile"),
+    PLATFORM_ADMIN_CONSOLE("Platform Admin"),
+    COMPANY_ADMIN_CONSOLE("Company Admin"),
+    AUDIT_AND_RECOVERY("Audit & Recovery")
 }
 
 private data class ModuleTile(

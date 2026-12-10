@@ -1,0 +1,147 @@
+name: Publish SentinelSafe.apk
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Optional custom release notes shown on GitHub Releases"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-sentinel-safe-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish-apk:
+    name: Build & Publish SentinelSafe.apk
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_ROOT" ]; then
+            SDKMANAGER=""
+            if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+              SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            else
+              SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+            fi
+            if [ -n "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            fi
+          fi
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Extract app version metadata
+        id: app_meta
+        run: |
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]//g')
+          VERSION_NAME="${VERSION_NAME:-1.0}"
+          VERSION_CODE="${VERSION_CODE:-1}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android APK
+        id: build_apk
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Building signed release APK using GitHub Secrets..."
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            export KEYSTORE_PATH="${PWD}/my-upload-key.jks"
+            ./gradlew :app:assembleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk dist/SentinelSafe.apk
+            echo "build_variant=Release (Custom Upload Key)" >> "$GITHUB_OUTPUT"
+          else
+            echo "Building zero-setup APK using existing AI Studio signing key..."
+            if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+            fi
+            ./gradlew :app:assembleDebug --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk dist/SentinelSafe.apk
+            echo "build_variant=Standard (AI Studio Compatible)" >> "$GITHUB_OUTPUT"
+          fi
+
+          (cd dist && sha256sum SentinelSafe.apk > SentinelSafe.apk.sha256)
+          ls -lh dist/
+
+      - name: Prepare GitHub Release notes
+        env:
+          CUSTOM_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          SHA256=$(awk '{print $1}' dist/SentinelSafe.apk.sha256)
+          APK_SIZE=$(du -h dist/SentinelSafe.apk | awk '{print $1}')
+          {
+            echo "## Sentinel Safe — Latest Android APK"
+            echo ""
+            echo "Tap **SentinelSafe.apk** below (or use the permanent link in the README) to download and install on Android."
+            echo ""
+            echo "- **File:** \`SentinelSafe.apk\` (${APK_SIZE})"
+            echo "- **Version:** \`v${{ steps.app_meta.outputs.version_name }}\` (Build \`${{ steps.app_meta.outputs.version_code }}\`)"
+            echo "- **Signing:** ${{ steps.build_apk.outputs.build_variant }}"
+            echo "- **Commit:** \`${GITHUB_SHA::7}\`"
+            echo "- **SHA-256:** \`${SHA256}\`"
+            echo ""
+            echo "### Permanent Direct Download Link"
+            echo "\`\`\`text"
+            echo "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/SentinelSafe.apk"
+            echo "\`\`\`"
+            if [ -n "$CUSTOM_NOTES" ]; then
+              echo ""
+              echo "### What's New"
+              echo "$CUSTOM_NOTES"
+            fi
+          } > dist/RELEASE_NOTES.md
+
+      - name: Publish SentinelSafe.apk to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASE_TAG="latest"
+          RELEASE_TITLE="Sentinel Safe v${{ steps.app_meta.outputs.version_name }} (Latest APK)"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/SentinelSafe.apk dist/SentinelSafe.apk.sha256 --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "$RELEASE_TITLE" \
+              --notes-file dist/RELEASE_NOTES.md \
+              --latest
+          else
+            gh release create "$RELEASE_TAG" dist/SentinelSafe.apk dist/SentinelSafe.apk.sha256 \
+              --title "$RELEASE_TITLE" \
+              --notes-file dist/RELEASE_NOTES.md \
+              --latest
+          fi
+
+      - name: Clean up temporary keystores
+        if: always()
+        run: rm -f my-upload-key.jks debug.keystore

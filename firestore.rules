@@ -75,10 +75,24 @@ service cloud.firestore {
              get(memberPath(wsId, request.auth.uid)).data.role in ['SUPERUSER', 'MANAGER'];
     }
 
-    function isPlatformSuperAdmin() {
+    function hasVerifiedEmail() {
       return isSignedIn() &&
              request.auth.token.email is string &&
-             request.auth.token.email.lower() == 'rhsingh411@gmail.com';
+             request.auth.token.email.size() >= 3 &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isPlatformSuperAdmin() {
+      return isSignedIn() && (
+        (
+          exists(/databases/$(database)/documents/platformAdmins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/platformAdmins/$(request.auth.uid)).data.active == true
+        ) ||
+        (
+          hasVerifiedEmail() &&
+          request.auth.token.email.lower() == 'rhsingh411@gmail.com'
+        )
+      );
     }
 
     function hasApprovedManagerAccess(uid) {
@@ -95,8 +109,7 @@ service cloud.firestore {
     }
 
     function hasActivePreApproval(wsId, targetRole, approverUid) {
-      return isSignedIn() &&
-             request.auth.token.email is string &&
+      return hasVerifiedEmail() &&
              exists(/databases/$(database)/documents/workspacePreApprovals/$(request.auth.token.email.lower())) &&
              get(/databases/$(database)/documents/workspacePreApprovals/$(request.auth.token.email.lower())).data.workspaceId == wsId &&
              get(/databases/$(database)/documents/workspacePreApprovals/$(request.auth.token.email.lower())).data.active == true &&
@@ -136,16 +149,14 @@ service cloud.firestore {
       );
     }
 
-    // Create rule: creator must be request.auth.uid and either solo owner or approved workspace member
+    // Create rule: creator must be request.auth.uid and an active approved workspace member.
+    // Historical solo records remain readable via canReadWorkspaceRecord for backward compatibility.
     function canCreateWorkspaceRecord(data) {
       return isSignedIn() &&
              data.userId == request.auth.uid &&
-             (
-               !('workspaceId' in data) ||
-               data.workspaceId == '' ||
-               data.workspaceId == request.auth.uid ||
-               isActiveWorkspaceMember(data.workspaceId)
-             );
+             'workspaceId' in data &&
+             isValidId(data.workspaceId) &&
+             isActiveWorkspaceMember(data.workspaceId);
     }
 
     // Modify/Delete rule: creator (while still active) OR workspace Manager
@@ -281,7 +292,8 @@ service cloud.firestore {
                'workspaceId', 'ownerUid', 'companyName', 'siteName', 'active', 'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'workspaceId', 'ownerUid', 'companyName', 'siteName', 'active', 'autoApprove', 'createdAt', 'updatedAt'
+               'workspaceId', 'ownerUid', 'companyName', 'siteName', 'active', 'autoApprove',
+               'expiresAt', 'createdAt', 'updatedAt'
              ]) &&
              isValidId(data.workspaceId) &&
              data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
@@ -289,6 +301,7 @@ service cloud.firestore {
              data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 200 &&
              data.active is bool &&
              (!('autoApprove' in data) || data.autoApprove is bool) &&
+             (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -449,7 +462,15 @@ service cloud.firestore {
     }
 
     match /workspaceInvites/{inviteCode} {
-      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode) && (
+        resource == null ||
+        isWorkspaceOwner(existing().workspaceId) ||
+        isWorkspaceManager(existing().workspaceId) ||
+        (
+          existing().active == true &&
+          (!('expiresAt' in existing()) || existing().expiresAt == null || existing().expiresAt > request.time)
+        )
+      );
       allow list: if false;
 
       allow create: if isSignedIn() &&
@@ -474,11 +495,18 @@ service cloud.firestore {
       allow get: if isSignedIn() && request.auth.uid == uid;
       allow list: if false;
 
+      // Hardened: user may only mirror their verified /workspaces/{wsId}/members/{uid} record
+      // with exact matching role and status, preventing membership pointer spoofing.
       allow create, update: if isSignedIn() &&
                                isValidUserMembership(incoming(), uid) &&
                                (
-                                 request.auth.uid == uid ||
-                                 isWorkspaceManager(incoming().workspaceId)
+                                 isWorkspaceManager(incoming().workspaceId) ||
+                                 (
+                                   request.auth.uid == uid &&
+                                   hasMemberDoc(incoming().workspaceId, uid) &&
+                                   get(memberPath(incoming().workspaceId, uid)).data.role == incoming().role &&
+                                   get(memberPath(incoming().workspaceId, uid)).data.status == incoming().status
+                                 )
                                );
 
       allow delete: if isSignedIn() && request.auth.uid == uid;
@@ -1372,7 +1400,7 @@ service cloud.firestore {
 
     match /workspacePreApprovals/{emailKey} {
       allow get: if isSignedIn() && isValidEmailKey(emailKey) && (
-        (request.auth.token.email is string && request.auth.token.email.lower() == emailKey) ||
+        (hasVerifiedEmail() && request.auth.token.email.lower() == emailKey) ||
         (resource != null && (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId)))
       );
       allow list: if isSignedIn() && (
@@ -1578,6 +1606,779 @@ service cloud.firestore {
                                releaseId == 'current' &&
                                isValidAppReleaseConfig(incoming());
       allow delete: if false;
+    }
+
+    // =========================================================================
+    // PHASE 2 MULTI-COMPANY & MULTI-SITE EHS SAAS SECURITY ARCHITECTURE
+    // 5-Role RBAC: PLATFORM_SUPER_ADMIN, COMPANY_ADMIN, EHS_MANAGER, SAFETY_OFFICER, VIEWER
+    // Soft-delete-only EHS record retention + append-only immutable auditLogs
+    // =========================================================================
+
+    function isValidHighEntropyToken(token) {
+      return token is string &&
+             token.size() >= 16 &&
+             token.size() <= 64 &&
+             token.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function companyDocPath(companyId) {
+      return /databases/$(database)/documents/companies/$(companyId);
+    }
+
+    function companyAdminPath(companyId, uid) {
+      return /databases/$(database)/documents/companies/$(companyId)/admins/$(uid);
+    }
+
+    function siteDocPath(companyId, siteId) {
+      return /databases/$(database)/documents/companies/$(companyId)/sites/$(siteId);
+    }
+
+    function siteMemberPath(companyId, siteId, uid) {
+      return /databases/$(database)/documents/companies/$(companyId)/sites/$(siteId)/members/$(uid);
+    }
+
+    function isCompanyAdmin(companyId) {
+      return isSignedIn() &&
+             isValidId(companyId) &&
+             exists(companyAdminPath(companyId, request.auth.uid)) &&
+             get(companyAdminPath(companyId, request.auth.uid)).data.role == 'COMPANY_ADMIN' &&
+             get(companyAdminPath(companyId, request.auth.uid)).data.status == 'APPROVED';
+    }
+
+    function isCompanyViewer(companyId) {
+      return isSignedIn() &&
+             isValidId(companyId) &&
+             exists(companyAdminPath(companyId, request.auth.uid)) &&
+             get(companyAdminPath(companyId, request.auth.uid)).data.role == 'VIEWER' &&
+             get(companyAdminPath(companyId, request.auth.uid)).data.status == 'APPROVED';
+    }
+
+    function isApprovedSiteMember(companyId, siteId) {
+      return isSignedIn() &&
+             isValidId(companyId) &&
+             isValidId(siteId) &&
+             exists(siteMemberPath(companyId, siteId, request.auth.uid)) &&
+             get(siteMemberPath(companyId, siteId, request.auth.uid)).data.status == 'APPROVED';
+    }
+
+    function isSiteEhsManager(companyId, siteId) {
+      return isApprovedSiteMember(companyId, siteId) &&
+             get(siteMemberPath(companyId, siteId, request.auth.uid)).data.role == 'EHS_MANAGER';
+    }
+
+    function isSiteSafetyOfficer(companyId, siteId) {
+      return isApprovedSiteMember(companyId, siteId) &&
+             get(siteMemberPath(companyId, siteId, request.auth.uid)).data.role == 'SAFETY_OFFICER';
+    }
+
+    // Strict tenant + site isolation: Platform Super Admin has NO implicit operational data access.
+    function canReadSiteData(companyId, siteId) {
+      return isCompanyAdmin(companyId) ||
+             isCompanyViewer(companyId) ||
+             isApprovedSiteMember(companyId, siteId);
+    }
+
+    function canManageSiteOps(companyId, siteId) {
+      return isCompanyAdmin(companyId) ||
+             isSiteEhsManager(companyId, siteId);
+    }
+
+    function canCreateSiteFieldRecord(companyId, siteId) {
+      return isCompanyAdmin(companyId) ||
+             isSiteEhsManager(companyId, siteId) ||
+             isSiteSafetyOfficer(companyId, siteId);
+    }
+
+    function hasActiveCompanyPreApproval(companyId, siteId, targetRole) {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/companies/$(companyId)/preApprovals/$(request.auth.token.email.lower())) &&
+             get(/databases/$(database)/documents/companies/$(companyId)/preApprovals/$(request.auth.token.email.lower())).data.companyId == companyId &&
+             get(/databases/$(database)/documents/companies/$(companyId)/preApprovals/$(request.auth.token.email.lower())).data.siteId == siteId &&
+             get(/databases/$(database)/documents/companies/$(companyId)/preApprovals/$(request.auth.token.email.lower())).data.active == true &&
+             get(/databases/$(database)/documents/companies/$(companyId)/preApprovals/$(request.auth.token.email.lower())).data.assignedRole == targetRole &&
+             (
+               !('expiresAt' in get(/databases/$(database)/documents/companies/$(companyId)/preApprovals/$(request.auth.token.email.lower())).data) ||
+               get(/databases/$(database)/documents/companies/$(companyId)/preApprovals/$(request.auth.token.email.lower())).data.expiresAt == null ||
+               get(/databases/$(database)/documents/companies/$(companyId)/preApprovals/$(request.auth.token.email.lower())).data.expiresAt > request.time
+             );
+    }
+
+    // ---- Multi-Company Schema Validators ----
+
+    function isValidPlatformAdminDoc(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'active', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'email', 'displayName', 'active', 'grantedByUid', 'createdAt', 'updatedAt']) &&
+             data.uid == uid &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 150)) &&
+             (!('grantedByUid' in data) || (data.grantedByUid is string && data.grantedByUid.size() <= 128)) &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCompanyProfile(data, companyId) {
+      return data.keys().hasAll([
+               'companyId', 'companyName', 'status', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'companyId', 'companyName', 'displayName', 'industry', 'logoStoragePath',
+               'status', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.companyId == companyId &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 200)) &&
+             (!('industry' in data) || (data.industry is string && data.industry.size() <= 120)) &&
+             (!('logoStoragePath' in data) || data.logoStoragePath == null || (data.logoStoragePath is string && data.logoStoragePath.size() <= 300)) &&
+             data.status in ['ACTIVE', 'SUSPENDED', 'ARCHIVED'] &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCompanyAdminDoc(data, companyId, uid) {
+      return data.keys().hasAll([
+               'uid', 'companyId', 'email', 'displayName', 'role', 'status',
+               'assignedByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'uid', 'companyId', 'email', 'displayName', 'role', 'status',
+               'assignedByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.uid == uid &&
+             data.companyId == companyId &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 150 &&
+             data.role in ['COMPANY_ADMIN', 'VIEWER'] &&
+             data.status in ['APPROVED', 'REVOKED'] &&
+             data.assignedByUid is string && data.assignedByUid.size() >= 1 && data.assignedByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCompanySite(data, companyId, siteId) {
+      return data.keys().hasAll([
+               'siteId', 'companyId', 'siteName', 'siteLocation', 'status',
+               'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'siteId', 'companyId', 'siteName', 'siteLocation', 'status',
+               'legacyWorkspaceId', 'openingManDays', 'openingManHours', 'openingWorkingDays',
+               'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.siteId == siteId &&
+             data.companyId == companyId &&
+             data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 200 &&
+             data.siteLocation is string && data.siteLocation.size() >= 1 && data.siteLocation.size() <= 200 &&
+             data.status in ['ACTIVE', 'ARCHIVED'] &&
+             (!('legacyWorkspaceId' in data) || (data.legacyWorkspaceId is string && data.legacyWorkspaceId.size() <= 128)) &&
+             (!('openingManDays' in data) || (data.openingManDays is int && data.openingManDays >= 0 && data.openingManDays <= 100000000)) &&
+             (!('openingManHours' in data) || (data.openingManHours is number && data.openingManHours >= 0 && data.openingManHours <= 2000000000)) &&
+             (!('openingWorkingDays' in data) || (data.openingWorkingDays is int && data.openingWorkingDays >= 0 && data.openingWorkingDays <= 100000)) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSiteMember(data, companyId, siteId, memberUid) {
+      return data.keys().hasAll([
+               'uid', 'companyId', 'siteId', 'email', 'displayName', 'role', 'status',
+               'approvedByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'uid', 'companyId', 'siteId', 'email', 'displayName', 'role', 'status',
+               'capabilities', 'canLogFirstAid', 'legacyRole', 'approvedByUid',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.uid == memberUid &&
+             data.companyId == companyId &&
+             data.siteId == siteId &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 150 &&
+             data.role in ['EHS_MANAGER', 'SAFETY_OFFICER', 'VIEWER'] &&
+             data.status in ['PENDING', 'APPROVED', 'REVOKED'] &&
+             (!('capabilities' in data) || (data.capabilities is list && data.capabilities.size() <= 10)) &&
+             (!('canLogFirstAid' in data) || data.canLogFirstAid is bool) &&
+             (!('legacyRole' in data) || data.legacyRole == null || (data.legacyRole is string && data.legacyRole.size() <= 40)) &&
+             data.approvedByUid is string && data.approvedByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCompanyInvite(data, companyId, inviteToken) {
+      return data.keys().hasAll([
+               'token', 'companyId', 'siteId', 'assignedRole', 'active',
+               'expiresAt', 'maxUses', 'usedCount', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'token', 'companyId', 'siteId', 'assignedRole', 'active',
+               'expiresAt', 'maxUses', 'usedCount', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.token == inviteToken &&
+             isValidHighEntropyToken(inviteToken) &&
+             data.companyId == companyId &&
+             isValidId(data.siteId) &&
+             data.assignedRole in ['EHS_MANAGER', 'SAFETY_OFFICER', 'VIEWER'] &&
+             data.active is bool &&
+             data.expiresAt is timestamp &&
+             data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 100 &&
+             data.usedCount is int && data.usedCount >= 0 && data.usedCount <= data.maxUses &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCompanyPreApproval(data, companyId, emailKey) {
+      return data.keys().hasAll([
+               'companyId', 'siteId', 'email', 'displayName', 'assignedRole', 'active',
+               'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'companyId', 'siteId', 'email', 'displayName', 'assignedRole', 'active',
+               'expiresAt', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.companyId == companyId &&
+             isValidId(data.siteId) &&
+             data.email == emailKey &&
+             data.displayName is string && data.displayName.size() <= 150 &&
+             data.assignedRole in ['EHS_MANAGER', 'SAFETY_OFFICER', 'VIEWER'] &&
+             data.active is bool &&
+             (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuditLogEntry(data, companyId, siteId) {
+      return data.keys().hasAll([
+               'companyId', 'siteId', 'entityType', 'recordId', 'action',
+               'actorUid', 'actorEmail', 'actorRole',
+               'previousValuesJson', 'updatedValuesJson', 'reason', 'timestamp'
+             ]) &&
+             data.keys().hasOnly([
+               'companyId', 'siteId', 'entityType', 'recordId', 'action',
+               'actorUid', 'actorEmail', 'actorRole',
+               'previousValuesJson', 'updatedValuesJson', 'reason', 'clientSource', 'timestamp'
+             ]) &&
+             data.companyId == companyId &&
+             data.siteId == siteId &&
+             data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 64 &&
+             data.recordId is string && data.recordId.size() >= 1 && data.recordId.size() <= 128 &&
+             data.action in [
+               'CREATE', 'EDIT', 'APPROVE', 'REJECT', 'SOFT_DELETE', 'RESTORE',
+               'ROLE_CHANGE', 'MEMBERSHIP_CHANGE', 'MEMBERSHIP_UPDATE', 'ADMIN_ACTION',
+               'OVERRIDE_24H', 'EXPORT'
+             ] &&
+             data.actorUid == request.auth.uid &&
+             data.actorEmail is string && data.actorEmail.size() <= 200 &&
+             data.actorRole in [
+               'PLATFORM_SUPER_ADMIN', 'COMPANY_ADMIN', 'EHS_MANAGER', 'SAFETY_OFFICER', 'VIEWER'
+             ] &&
+             data.previousValuesJson is string && data.previousValuesJson.size() <= 16000 &&
+             data.updatedValuesJson is string && data.updatedValuesJson.size() <= 16000 &&
+             data.reason is string && data.reason.size() <= 500 &&
+             (
+               !(data.action in ['REJECT', 'SOFT_DELETE', 'RESTORE', 'OVERRIDE_24H']) ||
+               data.reason.size() >= 3
+             ) &&
+             (!('clientSource' in data) || (data.clientSource is string && data.clientSource.size() <= 64)) &&
+             data.timestamp is timestamp && data.timestamp <= request.time;
+    }
+
+    // ---- Soft-Delete & Record Preservation Helpers ----
+
+    function isValidMultiCompanyRecordCreate(data, companyId, siteId) {
+      return data.keys().hasAll(['companyId', 'siteId', 'userId', 'isDeleted', 'createdAt', 'updatedAt']) &&
+             data.companyId == companyId &&
+             data.siteId == siteId &&
+             data.userId == request.auth.uid &&
+             data.isDeleted == false &&
+             (!('deletedAt' in data) || data.deletedAt == null) &&
+             (!('deletedBy' in data) || data.deletedBy == '') &&
+             (!('deletionReason' in data) || data.deletionReason == '') &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isMultiCompanyRecordIdentityPreserved() {
+      return incoming().companyId == existing().companyId &&
+             incoming().siteId == existing().siteId &&
+             incoming().userId == existing().userId &&
+             incoming().createdAt == existing().createdAt &&
+             incoming().updatedAt is timestamp &&
+             incoming().updatedAt <= request.time;
+    }
+
+    function isValidNormalRecordEdit() {
+      return existing().isDeleted == false &&
+             incoming().isDeleted == false &&
+             !incoming().diff(existing()).affectedKeys().hasAny([
+               'isDeleted', 'deletedAt', 'deletedBy', 'deletionReason',
+               'restoredAt', 'restoredBy', 'restoreReason'
+             ]);
+    }
+
+    // Soft-delete preserves 100% of original business fields and requires actor UID, timestamp, and reason.
+    function isValidSoftDeleteTransition() {
+      return existing().isDeleted == false &&
+             incoming().isDeleted == true &&
+             'deletedBy' in incoming() &&
+             incoming().deletedBy == request.auth.uid &&
+             'deletedAt' in incoming() &&
+             incoming().deletedAt is timestamp &&
+             incoming().deletedAt <= request.time &&
+             'deletionReason' in incoming() &&
+             incoming().deletionReason is string &&
+             incoming().deletionReason.size() >= 3 &&
+             incoming().deletionReason.size() <= 500 &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'isDeleted', 'deletedAt', 'deletedBy', 'deletionReason', 'updatedAt'
+             ]);
+    }
+
+    // Restoration preserves 100% of original business fields and records restorer UID, timestamp, and reason.
+    function isValidRestoreTransition() {
+      return existing().isDeleted == true &&
+             incoming().isDeleted == false &&
+             'restoredBy' in incoming() &&
+             incoming().restoredBy == request.auth.uid &&
+             'restoredAt' in incoming() &&
+             incoming().restoredAt is timestamp &&
+             incoming().restoredAt <= request.time &&
+             'restoreReason' in incoming() &&
+             incoming().restoreReason is string &&
+             incoming().restoreReason.size() >= 3 &&
+             incoming().restoreReason.size() <= 500 &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'isDeleted', 'restoredAt', 'restoredBy', 'restoreReason', 'updatedAt'
+             ]);
+    }
+
+    // ---- Multi-Company Collections ----
+
+    match /platformAdmins/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isPlatformSuperAdmin());
+      allow list: if isPlatformSuperAdmin();
+      allow create: if isPlatformSuperAdmin() &&
+                       isValidId(uid) &&
+                       isValidPlatformAdminDoc(incoming(), uid);
+      allow update: if isPlatformSuperAdmin() &&
+                       isValidId(uid) &&
+                       isValidPlatformAdminDoc(incoming(), uid) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId) && (
+        isPlatformSuperAdmin() ||
+        isCompanyAdmin(companyId) ||
+        isCompanyViewer(companyId)
+      );
+      allow list: if isPlatformSuperAdmin();
+
+      allow create: if isPlatformSuperAdmin() &&
+                       isValidId(companyId) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       isValidCompanyProfile(incoming(), companyId);
+
+      allow update: if isValidId(companyId) &&
+                       resource != null &&
+                       isValidCompanyProfile(incoming(), companyId) &&
+                       incoming().companyId == existing().companyId &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isPlatformSuperAdmin() ||
+                         (
+                           isCompanyAdmin(companyId) &&
+                           incoming().status == existing().status &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'companyName', 'displayName', 'industry', 'logoStoragePath', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if false;
+
+      // Company-level admins & company-level viewers.
+      // CRITICAL: Only Platform Super Admin can create or modify COMPANY_ADMIN assignments.
+      // Company Admin CANNOT assign COMPANY_ADMIN or PLATFORM_SUPER_ADMIN to self or any user.
+      match /admins/{uid} {
+        allow get: if isValidId(companyId) && isValidId(uid) && (
+          isPlatformSuperAdmin() ||
+          isCompanyAdmin(companyId) ||
+          (isSignedIn() && request.auth.uid == uid)
+        );
+        allow list: if isValidId(companyId) && (
+          isPlatformSuperAdmin() ||
+          isCompanyAdmin(companyId)
+        );
+
+        allow create: if isValidId(companyId) &&
+                         isValidId(uid) &&
+                         isValidCompanyAdminDoc(incoming(), companyId, uid) &&
+                         incoming().assignedByUid == request.auth.uid &&
+                         (
+                           isPlatformSuperAdmin() ||
+                           (
+                             isCompanyAdmin(companyId) &&
+                             uid != request.auth.uid &&
+                             incoming().role == 'VIEWER'
+                           )
+                         );
+
+        allow update: if isValidId(companyId) &&
+                         isValidId(uid) &&
+                         resource != null &&
+                         isValidCompanyAdminDoc(incoming(), companyId, uid) &&
+                         incoming().uid == existing().uid &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           isPlatformSuperAdmin() ||
+                           (
+                             isCompanyAdmin(companyId) &&
+                             uid != request.auth.uid &&
+                             existing().role == 'VIEWER' &&
+                             incoming().role == 'VIEWER'
+                           )
+                         );
+
+        allow delete: if false;
+      }
+
+      // High-entropy, time-expiring, usage-bounded company/site invitations.
+      match /invites/{inviteToken} {
+        allow get: if isValidId(companyId) &&
+                      isValidHighEntropyToken(inviteToken) &&
+                      resource != null && (
+                        isCompanyAdmin(companyId) ||
+                        isSiteEhsManager(companyId, existing().siteId) ||
+                        (
+                          hasVerifiedEmail() &&
+                          existing().active == true &&
+                          existing().expiresAt > request.time &&
+                          existing().usedCount < existing().maxUses
+                        )
+                      );
+        allow list: if isValidId(companyId) && isCompanyAdmin(companyId);
+
+        allow create: if isValidId(companyId) &&
+                         isValidCompanyInvite(incoming(), companyId, inviteToken) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         incoming().usedCount == 0 &&
+                         incoming().expiresAt > request.time &&
+                         (
+                           isCompanyAdmin(companyId) ||
+                           (
+                             isSiteEhsManager(companyId, incoming().siteId) &&
+                             incoming().assignedRole in ['SAFETY_OFFICER', 'VIEWER']
+                           )
+                         );
+
+        allow update: if isValidId(companyId) &&
+                         resource != null &&
+                         isValidCompanyInvite(incoming(), companyId, inviteToken) &&
+                         incoming().token == existing().token &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().siteId == existing().siteId &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           isCompanyAdmin(companyId) ||
+                           (
+                             isSiteEhsManager(companyId, existing().siteId) &&
+                             existing().assignedRole in ['SAFETY_OFFICER', 'VIEWER'] &&
+                             incoming().assignedRole in ['SAFETY_OFFICER', 'VIEWER']
+                           )
+                         );
+
+        allow delete: if false;
+      }
+
+      // Company-scoped verified-email pre-approval roster.
+      match /preApprovals/{emailKey} {
+        allow get: if isValidId(companyId) &&
+                      isValidEmailKey(emailKey) && (
+                        isCompanyAdmin(companyId) ||
+                        (resource != null && isSiteEhsManager(companyId, existing().siteId)) ||
+                        (
+                          hasVerifiedEmail() &&
+                          request.auth.token.email.lower() == emailKey &&
+                          resource != null &&
+                          existing().active == true &&
+                          (!('expiresAt' in existing()) || existing().expiresAt == null || existing().expiresAt > request.time)
+                        )
+                      );
+        allow list: if isValidId(companyId) && isCompanyAdmin(companyId);
+
+        allow create: if isValidId(companyId) &&
+                         isValidEmailKey(emailKey) &&
+                         isValidCompanyPreApproval(incoming(), companyId, emailKey) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         (
+                           isCompanyAdmin(companyId) ||
+                           (
+                             isSiteEhsManager(companyId, incoming().siteId) &&
+                             incoming().assignedRole in ['SAFETY_OFFICER', 'VIEWER']
+                           )
+                         );
+
+        allow update: if isValidId(companyId) &&
+                         isValidEmailKey(emailKey) &&
+                         resource != null &&
+                         isValidCompanyPreApproval(incoming(), companyId, emailKey) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().email == existing().email &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           isCompanyAdmin(companyId) ||
+                           (
+                             isSiteEhsManager(companyId, existing().siteId) &&
+                             existing().assignedRole in ['SAFETY_OFFICER', 'VIEWER'] &&
+                             incoming().assignedRole in ['SAFETY_OFFICER', 'VIEWER']
+                           )
+                         );
+
+        allow delete: if false;
+      }
+
+      // Company-level consolidated reports & export metadata.
+      match /reports/{reportId} {
+        allow get, list: if isValidId(companyId) && (
+          isCompanyAdmin(companyId) || isCompanyViewer(companyId)
+        );
+        allow create: if isValidId(companyId) &&
+                         isValidId(reportId) &&
+                         isCompanyAdmin(companyId) &&
+                         isValidMultiCompanyRecordCreate(incoming(), companyId, '');
+        allow update: if isValidId(companyId) &&
+                         isValidId(reportId) &&
+                         resource != null &&
+                         isCompanyAdmin(companyId) &&
+                         isMultiCompanyRecordIdentityPreserved() &&
+                         (
+                           isValidNormalRecordEdit() ||
+                           isValidSoftDeleteTransition() ||
+                           isValidRestoreTransition()
+                         );
+        allow delete: if false;
+      }
+
+      // Company-level append-only immutable audit log.
+      match /auditLogs/{logId} {
+        allow get, list: if isValidId(companyId) && (
+          isCompanyAdmin(companyId) || isCompanyViewer(companyId)
+        );
+        allow create: if isValidId(companyId) &&
+                         isValidId(logId) &&
+                         isCompanyAdmin(companyId) &&
+                         incoming().actorRole == 'COMPANY_ADMIN' &&
+                         isValidAuditLogEntry(incoming(), companyId, '');
+        allow update, delete: if false;
+      }
+
+      // Company-scoped sites.
+      match /sites/{siteId} {
+        allow get: if isValidId(companyId) && isValidId(siteId) && canReadSiteData(companyId, siteId);
+        allow list: if isValidId(companyId) && (isCompanyAdmin(companyId) || isCompanyViewer(companyId));
+
+        allow create: if isValidId(companyId) &&
+                         isValidId(siteId) &&
+                         isCompanyAdmin(companyId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         isValidCompanySite(incoming(), companyId, siteId);
+
+        allow update: if isValidId(companyId) &&
+                         isValidId(siteId) &&
+                         resource != null &&
+                         isValidCompanySite(incoming(), companyId, siteId) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().siteId == existing().siteId &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           isCompanyAdmin(companyId) ||
+                           (
+                             isSiteEhsManager(companyId, siteId) &&
+                             incoming().status == existing().status
+                           )
+                         );
+
+        allow delete: if false;
+
+        // Site members (EHS_MANAGER, SAFETY_OFFICER with optional FIRST_AIDER capability, VIEWER).
+        match /members/{memberUid} {
+          allow get: if isValidId(companyId) && isValidId(siteId) && (
+            canReadSiteData(companyId, siteId) ||
+            (isSignedIn() && request.auth.uid == memberUid)
+          );
+          allow list: if isValidId(companyId) && isValidId(siteId) && canReadSiteData(companyId, siteId);
+
+          allow create: if isValidId(companyId) &&
+                           isValidId(siteId) &&
+                           isValidId(memberUid) &&
+                           isValidSiteMember(incoming(), companyId, siteId, memberUid) &&
+                           (
+                             // Company Admin assigns EHS Manager, Safety Officer, or Viewer
+                             (
+                               isCompanyAdmin(companyId) &&
+                               incoming().approvedByUid == request.auth.uid
+                             ) ||
+                             // Assigned Site EHS Manager assigns Safety Officer or Viewer (non-self)
+                             (
+                               isSiteEhsManager(companyId, siteId) &&
+                               memberUid != request.auth.uid &&
+                               incoming().role in ['SAFETY_OFFICER', 'VIEWER'] &&
+                               incoming().approvedByUid == request.auth.uid
+                             ) ||
+                             // Verified-email pre-approved self-enrollment with exact server-verified role
+                             (
+                               request.auth.uid == memberUid &&
+                               incoming().status == 'APPROVED' &&
+                               hasActiveCompanyPreApproval(companyId, siteId, incoming().role)
+                             )
+                           );
+
+          allow update: if isValidId(companyId) &&
+                           isValidId(siteId) &&
+                           resource != null &&
+                           isValidSiteMember(incoming(), companyId, siteId, memberUid) &&
+                           incoming().uid == existing().uid &&
+                           incoming().companyId == existing().companyId &&
+                           incoming().siteId == existing().siteId &&
+                           incoming().createdAt == existing().createdAt &&
+                           (
+                             // Company Admin manages any site member (non-self role promotion blocked)
+                             (
+                               isCompanyAdmin(companyId) &&
+                               memberUid != request.auth.uid
+                             ) ||
+                             // Site EHS Manager manages Safety Officers and Viewers within own site (non-self)
+                             (
+                               isSiteEhsManager(companyId, siteId) &&
+                               memberUid != request.auth.uid &&
+                               existing().role in ['SAFETY_OFFICER', 'VIEWER'] &&
+                               incoming().role in ['SAFETY_OFFICER', 'VIEWER']
+                             ) ||
+                             // Self profile-only edit without role, status, or capability escalation
+                             (
+                               request.auth.uid == memberUid &&
+                               incoming().role == existing().role &&
+                               incoming().status == existing().status &&
+                               incoming().approvedByUid == existing().approvedByUid &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'displayName', 'email', 'updatedAt'
+                               ])
+                             )
+                           );
+
+          allow delete: if false;
+        }
+
+        // Site-level append-only immutable audit log.
+        match /auditLogs/{logId} {
+          allow get, list: if isValidId(companyId) && isValidId(siteId) && canReadSiteData(companyId, siteId);
+          allow create: if isValidId(companyId) &&
+                           isValidId(siteId) &&
+                           isValidId(logId) &&
+                           canCreateSiteFieldRecord(companyId, siteId) &&
+                           isValidAuditLogEntry(incoming(), companyId, siteId);
+          allow update, delete: if false;
+        }
+
+        // Site-scoped EHS operational & controlled-reference subcollections.
+        // Enforces strict companyId + siteId isolation, 5-role RBAC, audited soft-delete & restore,
+        // and ZERO permanent deletion (allow delete: if false).
+        match /{collectionName}/{recordId} {
+          allow get, list: if isValidId(companyId) &&
+                              isValidId(siteId) &&
+                              collectionName in [
+                                'observations', 'goodPractices', 'tbtRecords', 'permitRecords',
+                                'checklistRecords', 'kyRecords', 'incidents', 'nearMissRecords',
+                                'capaRecords', 'firstAidRecords', 'dailyManpowerLogs',
+                                'dailyPermitLogs', 'ppeCertificates', 'tpiCertificates',
+                                'notifications', 'safetyDocuments', 'siteReferenceDocuments'
+                              ] &&
+                              canReadSiteData(companyId, siteId);
+
+          allow create: if isValidId(companyId) &&
+                           isValidId(siteId) &&
+                           isValidId(recordId) &&
+                           isValidMultiCompanyRecordCreate(incoming(), companyId, siteId) &&
+                           (
+                             (
+                               collectionName in [
+                                 'observations', 'goodPractices', 'tbtRecords', 'permitRecords',
+                                 'checklistRecords', 'kyRecords', 'incidents', 'nearMissRecords',
+                                 'capaRecords', 'firstAidRecords', 'dailyManpowerLogs',
+                                 'dailyPermitLogs', 'ppeCertificates', 'tpiCertificates',
+                                 'notifications'
+                               ] &&
+                               canCreateSiteFieldRecord(companyId, siteId)
+                             ) ||
+                             (
+                               collectionName in ['safetyDocuments', 'siteReferenceDocuments'] &&
+                               canManageSiteOps(companyId, siteId)
+                             )
+                           );
+
+          allow update: if isValidId(companyId) &&
+                           isValidId(siteId) &&
+                           isValidId(recordId) &&
+                           resource != null &&
+                           isMultiCompanyRecordIdentityPreserved() &&
+                           (
+                             // Operational field collections:
+                             // - Company Admin & Site EHS Manager: edit, soft-delete, restore
+                             // - Safety Officer: own record edit or soft-delete within 24h only (no restore)
+                             (
+                               collectionName in [
+                                 'observations', 'goodPractices', 'tbtRecords', 'permitRecords',
+                                 'checklistRecords', 'kyRecords', 'incidents', 'nearMissRecords',
+                                 'capaRecords', 'firstAidRecords', 'dailyManpowerLogs',
+                                 'dailyPermitLogs', 'ppeCertificates', 'tpiCertificates',
+                                 'notifications'
+                               ] &&
+                               (
+                                 (
+                                   canManageSiteOps(companyId, siteId) &&
+                                   (
+                                     isValidNormalRecordEdit() ||
+                                     isValidSoftDeleteTransition() ||
+                                     isValidRestoreTransition()
+                                   )
+                                 ) ||
+                                 (
+                                   isSiteSafetyOfficer(companyId, siteId) &&
+                                   existing().userId == request.auth.uid &&
+                                   isWithin24Hours(existing()) &&
+                                   (
+                                     isValidNormalRecordEdit() ||
+                                     isValidSoftDeleteTransition()
+                                   )
+                                 )
+                               )
+                             ) ||
+                             // Controlled reference collections (Safety Library, HIRA/JSA/WMS):
+                             // Strictly Company Admin & Site EHS Manager only (Safety Officer & Viewer read-only)
+                             (
+                               collectionName in ['safetyDocuments', 'siteReferenceDocuments'] &&
+                               canManageSiteOps(companyId, siteId) &&
+                               (
+                                 isValidNormalRecordEdit() ||
+                                 isValidSoftDeleteTransition() ||
+                                 isValidRestoreTransition()
+                               )
+                             )
+                           );
+
+          // Submitted EHS records must NEVER be permanently deleted through application/client requests.
+          allow delete: if false;
+        }
+      }
     }
   }
 }

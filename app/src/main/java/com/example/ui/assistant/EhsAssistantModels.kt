@@ -684,6 +684,24 @@ object EhsAssistantEngine {
                 moduleLabel = "Site Profile & Shortcuts",
                 message = "Configure Fingerprint Lock, 3-Hour Shift Reminders, and pin 1-tap Home Screen widgets & shortcuts."
             )
+
+            SentinelRoute.PLATFORM_ADMIN_CONSOLE -> EhsAssistantState(
+                expression = MascotExpression.WELCOME,
+                moduleLabel = "Platform Governance",
+                message = "Register multi-company tenants and delegate Company Admins while keeping tenant EHS records isolated."
+            )
+
+            SentinelRoute.COMPANY_ADMIN_CONSOLE -> EhsAssistantState(
+                expression = MascotExpression.WELCOME,
+                moduleLabel = "Company Admin Console",
+                message = "Manage company sites, expiring non-admin invites, pre-approvals, First-Aider flags, and read-only Viewers."
+            )
+
+            SentinelRoute.AUDIT_AND_RECOVERY -> EhsAssistantState(
+                expression = MascotExpression.DOCUMENT_VERIFIED,
+                moduleLabel = "Audit & Recovery Hub",
+                message = "Inspect immutable audit entries and perform audited restoration of soft-deleted multi-company EHS records."
+            )
         }
     }
 }

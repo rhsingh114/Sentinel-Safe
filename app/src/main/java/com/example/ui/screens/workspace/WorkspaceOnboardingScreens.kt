@@ -47,14 +47,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,7 +81,9 @@ import com.example.data.workspace.ManagerRequestStatus
 import com.example.data.workspace.WorkspaceContext
 import com.example.data.workspace.WorkspaceInfo
 import com.example.ui.components.StatusPill
+import com.example.ui.screens.governance.CompanyInviteRedemptionCard
 import com.example.ui.theme.SentinelColors
+import com.example.ui.viewmodel.TenantSwitcherViewModel
 import com.example.ui.viewmodel.WorkspaceViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,7 +92,8 @@ fun WorkspaceOnboardingScreen(
     viewModel: WorkspaceViewModel,
     canCreateWorkspaceDirectly: Boolean,
     ownManagerRequest: ManagerAccessRequest?,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    tenantSwitcherViewModel: TenantSwitcherViewModel? = null
 ) {
     val colors = SentinelColors.current
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
@@ -95,6 +101,7 @@ fun WorkspaceOnboardingScreen(
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val invitePreview by viewModel.invitePreview.collectAsStateWithLifecycle()
 
+    var onboardingTabIndex by remember { mutableIntStateOf(0) }
     var inviteCodeInput by remember { mutableStateOf("") }
     var showCreateWorkspaceForm by remember { mutableStateOf(false) }
     var showManagerRequestDialog by remember { mutableStateOf(false) }
@@ -154,44 +161,78 @@ fun WorkspaceOnboardingScreen(
                     .widthIn(max = 560.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                errorMessage?.takeIf { it.isNotBlank() }?.let { errText ->
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = colors.openRedSoft,
-                        border = BorderStroke(1.dp, colors.openRed.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
+                if (tenantSwitcherViewModel != null) {
+                    PrimaryTabRow(
+                        selectedTabIndex = onboardingTabIndex,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = colors.emeraldHeader
                     ) {
-                        Text(
-                            text = errText,
-                            color = colors.openRed,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
+                        Tab(
+                            selected = onboardingTabIndex == 0,
+                            onClick = { onboardingTabIndex = 0 },
+                            text = { Text("Legacy Site Code", fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier.testTag("onboarding_tab_legacy")
                         )
-                    }
-                }
-                statusMessage?.takeIf { it.isNotBlank() }?.let { statusText ->
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = colors.closedGreenSoft,
-                        border = BorderStroke(1.dp, colors.closedGreen.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = statusText,
-                            color = colors.closedGreen,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
+                        Tab(
+                            selected = onboardingTabIndex == 1,
+                            onClick = { onboardingTabIndex = 1 },
+                            text = { Text("Company Site Invite", fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier.testTag("onboarding_tab_company")
                         )
                     }
                 }
 
-                // Primary Card: Join a Site Team via Invite Code
-                Card(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                if (tenantSwitcherViewModel != null && onboardingTabIndex == 1) {
+                    val inviteState by tenantSwitcherViewModel.inviteRedemptionState.collectAsStateWithLifecycle()
+                    CompanyInviteRedemptionCard(
+                        state = inviteState,
+                        onPreviewInvite = { first, second ->
+                            tenantSwitcherViewModel.previewCompanyInvite(first, second)
+                        },
+                        onEnrollWithPreApproval = { cid, sid ->
+                            tenantSwitcherViewModel.enrollWithPreApproval(cid, sid)
+                        },
+                        onReset = { tenantSwitcherViewModel.clearInviteState() }
+                    )
+                } else {
+                    errorMessage?.takeIf { it.isNotBlank() }?.let { errText ->
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = colors.openRedSoft,
+                            border = BorderStroke(1.dp, colors.openRed.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = errText,
+                                color = colors.openRed,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                    statusMessage?.takeIf { it.isNotBlank() }?.let { statusText ->
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = colors.closedGreenSoft,
+                            border = BorderStroke(1.dp, colors.closedGreen.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = statusText,
+                                color = colors.closedGreen,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+
+                    // Primary Card: Join a Site Team via Invite Code
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                     Column(
                         modifier = Modifier.padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -475,6 +516,7 @@ fun WorkspaceOnboardingScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

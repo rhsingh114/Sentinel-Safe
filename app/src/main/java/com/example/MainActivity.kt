@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Warning
@@ -124,6 +126,8 @@ import com.example.data.model.ObservationStatus
 import com.example.data.notifications.EhsNotificationHelper
 import com.example.data.notifications.NotificationModuleKey
 import com.example.data.notifications.ShiftReminderManager
+import com.example.data.security.ActiveTenantContext
+import com.example.data.security.PlatformRole
 import com.example.data.workspace.ManagerRequestStatus
 import com.example.data.workspace.MemberStatus
 import com.example.data.workspace.WorkspaceContext
@@ -146,6 +150,13 @@ import com.example.ui.screens.SentinelRoute
 import com.example.ui.screens.SiteProfileScreen
 import com.example.ui.screens.certificates.CertificateManagementScreen
 import com.example.ui.screens.dailyops.DailyOperationsScreen
+import com.example.ui.screens.governance.AuditAndRecoveryHubScreen
+import com.example.ui.screens.governance.CompanyAdminConsoleScreen
+import com.example.ui.screens.governance.CompanySiteSwitcherSheet
+import com.example.ui.screens.governance.JoinCompanySiteDialog
+import com.example.ui.screens.governance.PlatformSuperAdminConsoleScreen
+import com.example.ui.screens.governance.TopBarSiteContextPill
+import com.example.ui.screens.governance.ViewerReadOnlyBanner
 import com.example.ui.screens.incidents.FirstAidScreen
 import com.example.ui.screens.incidents.NearMissCapaScreen
 import com.example.ui.screens.ky.KyModuleScreen
@@ -173,9 +184,11 @@ import com.example.ui.viewmodel.CertificateViewModel
 import com.example.ui.viewmodel.DailyOperationsViewModel
 import com.example.ui.viewmodel.EhsViewModel
 import com.example.ui.viewmodel.IncidentSafetyViewModel
+import com.example.ui.viewmodel.MultiCompanyGovernanceViewModel
 import com.example.ui.viewmodel.PermitAndKyViewModel
 import com.example.ui.viewmodel.SafetyLibraryViewModel
 import com.example.ui.viewmodel.SiteReferenceViewModel
+import com.example.ui.viewmodel.TenantSwitcherViewModel
 import com.example.ui.viewmodel.WorkspaceGateState
 import com.example.ui.viewmodel.WorkspaceNotificationViewModel
 import com.example.ui.viewmodel.WorkspaceViewModel
@@ -299,6 +312,17 @@ private fun SentinelSafeRoot(
                             displayName = displayName
                         )
                     )
+                    val tenantSwitcherViewModel: TenantSwitcherViewModel = viewModel(
+                        key = "tenant_switcher_${user.uid}"
+                    )
+                    val governanceViewModel: MultiCompanyGovernanceViewModel = viewModel(
+                        key = "governance_${user.uid}"
+                    )
+
+                    LaunchedEffect(user.uid, user.email) {
+                        tenantSwitcherViewModel.syncSignedInUser(user.uid, user.email.orEmpty())
+                    }
+
                     val gateState by workspaceViewModel.gateState.collectAsStateWithLifecycle()
                     val isBusy by workspaceViewModel.isBusy.collectAsStateWithLifecycle()
 
@@ -311,7 +335,8 @@ private fun SentinelSafeRoot(
                                 viewModel = workspaceViewModel,
                                 canCreateWorkspaceDirectly = gate.canCreateWorkspaceDirectly,
                                 ownManagerRequest = gate.ownManagerRequest,
-                                onSignOut = performSignOut
+                                onSignOut = performSignOut,
+                                tenantSwitcherViewModel = tenantSwitcherViewModel
                             )
                         }
                         is WorkspaceGateState.PendingApproval -> {
@@ -345,6 +370,8 @@ private fun SentinelSafeRoot(
                                 currentUid = user.uid,
                                 workspaceContext = gate.context,
                                 workspaceViewModel = workspaceViewModel,
+                                tenantSwitcherViewModel = tenantSwitcherViewModel,
+                                governanceViewModel = governanceViewModel,
                                 pendingDeepLinkFlow = pendingDeepLinkFlow,
                                 onConsumeDeepLink = onConsumeDeepLink,
                                 isInPipMode = isInPipMode,
@@ -390,6 +417,8 @@ private fun SentinelSafeWorkspaceShell(
     currentUid: String,
     workspaceContext: WorkspaceContext,
     workspaceViewModel: WorkspaceViewModel,
+    tenantSwitcherViewModel: TenantSwitcherViewModel,
+    governanceViewModel: MultiCompanyGovernanceViewModel,
     pendingDeepLinkFlow: StateFlow<AssistantActionRequest?>,
     onConsumeDeepLink: () -> Unit,
     isInPipMode: Boolean,
@@ -400,6 +429,19 @@ private fun SentinelSafeWorkspaceShell(
     val colors = SentinelColors.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+
+    LaunchedEffect(workspaceContext) {
+        tenantSwitcherViewModel.bindLegacyWorkspace(workspaceContext)
+    }
+
+    val activeTenantContext by tenantSwitcherViewModel.activeContext.collectAsStateWithLifecycle()
+    val authorizedSites by tenantSwitcherViewModel.authorizedSites.collectAsStateWithLifecycle()
+    val isPlatformSuperAdmin by tenantSwitcherViewModel.isPlatformSuperAdmin.collectAsStateWithLifecycle()
+    val switcherBusy by tenantSwitcherViewModel.isBusy.collectAsStateWithLifecycle()
+    val inviteRedemptionState by tenantSwitcherViewModel.inviteRedemptionState.collectAsStateWithLifecycle()
+
+    var showTenantSwitcherSheet by remember { mutableStateOf(false) }
+    var showJoinCompanySiteDialog by remember { mutableStateOf(false) }
 
     // Request Android 13+ POST_NOTIFICATIONS runtime permission once on entry
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -981,6 +1023,62 @@ private fun SentinelSafeWorkspaceShell(
                             )
                         }
 
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                        NavigationDrawerItem(
+                            label = { Text("Switch Company / Site") },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                showTenantSwitcherSheet = true
+                            },
+                            icon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null) },
+                            modifier = Modifier
+                                .padding(NavigationDrawerItemDefaults.ItemPadding)
+                                .testTag("drawer_switch_company_site")
+                        )
+
+                        if (isPlatformSuperAdmin) {
+                            NavigationDrawerItem(
+                                label = { Text("Platform Super Admin") },
+                                selected = currentRoute == SentinelRoute.PLATFORM_ADMIN_CONSOLE,
+                                onClick = { navigateTo(SentinelRoute.PLATFORM_ADMIN_CONSOLE) },
+                                icon = { Icon(Icons.Filled.Security, contentDescription = null) },
+                                modifier = Modifier
+                                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                                    .testTag("drawer_platform_admin_console")
+                            )
+                        }
+
+                        val isCompanyAdminActive = activeTenantContext is ActiveTenantContext.MultiCompanySiteMode &&
+                            (activeTenantContext as ActiveTenantContext.MultiCompanySiteMode).role == PlatformRole.COMPANY_ADMIN
+
+                        if (isCompanyAdminActive) {
+                            NavigationDrawerItem(
+                                label = { Text("Company Admin Console") },
+                                selected = currentRoute == SentinelRoute.COMPANY_ADMIN_CONSOLE,
+                                onClick = { navigateTo(SentinelRoute.COMPANY_ADMIN_CONSOLE) },
+                                icon = { Icon(Icons.Filled.Business, contentDescription = null) },
+                                modifier = Modifier
+                                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                                    .testTag("drawer_company_admin_console")
+                            )
+                        }
+
+                        if (activeTenantContext is ActiveTenantContext.MultiCompanySiteMode || isPlatformSuperAdmin) {
+                            NavigationDrawerItem(
+                                label = { Text("Audit & Soft-Delete Hub") },
+                                selected = currentRoute == SentinelRoute.AUDIT_AND_RECOVERY,
+                                onClick = { navigateTo(SentinelRoute.AUDIT_AND_RECOVERY) },
+                                icon = { Icon(Icons.Filled.History, contentDescription = null) },
+                                modifier = Modifier
+                                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                                    .testTag("drawer_audit_and_recovery")
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
                         NavigationDrawerItem(
                             label = { Text("Site Profile & Security") },
                             selected = currentRoute == SentinelRoute.SITE_PROFILE,
@@ -1023,34 +1121,40 @@ private fun SentinelSafeWorkspaceShell(
                             }
                         },
                         title = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                CompanyLogoBadge(
-                                    companyName = workspaceContext.workspace.companyName,
-                                    logoBase64 = workspaceContext.workspace.logoBase64,
-                                    size = 30.dp
+                            if (currentRoute == SentinelRoute.DASHBOARD) {
+                                TopBarSiteContextPill(
+                                    activeContext = activeTenantContext,
+                                    fallbackCompany = workspaceContext.workspace.companyName.ifBlank { "Sentinel Safe" },
+                                    fallbackSite = workspaceContext.workspace.siteName,
+                                    onClick = { showTenantSwitcherSheet = true }
                                 )
-                                Column {
-                                    Text(
-                                        text = if (currentRoute == SentinelRoute.DASHBOARD) {
-                                            workspaceContext.workspace.companyName.ifBlank { "Sentinel Safe" }
-                                        } else {
-                                            currentRoute.label
-                                        },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.clickable { showTenantSwitcherSheet = true }
+                                ) {
+                                    CompanyLogoBadge(
+                                        companyName = workspaceContext.workspace.companyName,
+                                        logoBase64 = workspaceContext.workspace.logoBase64,
+                                        size = 30.dp
                                     )
-                                    Text(
-                                        text = workspaceContext.workspace.siteName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.82f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Column {
+                                        Text(
+                                            text = currentRoute.label,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = activeTenantContext?.displaySiteName ?: workspaceContext.workspace.siteName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.82f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -1141,6 +1245,14 @@ private fun SentinelSafeWorkspaceShell(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
+                    val currentTenant = activeTenantContext
+                    if (currentTenant != null && currentTenant.isReadOnly) {
+                        ViewerReadOnlyBanner(
+                            companyName = currentTenant.displayCompanyName,
+                            siteName = currentTenant.displaySiteName
+                        )
+                    }
+
                     if (appUpdateState.shouldShowSoftBanner) {
                         LiveAppUpdateBanner(
                             state = appUpdateState,
@@ -1356,10 +1468,69 @@ private fun SentinelSafeWorkspaceShell(
                                         onBack = { currentRoute = SentinelRoute.DASHBOARD }
                                     )
                                 }
+                                SentinelRoute.PLATFORM_ADMIN_CONSOLE -> {
+                                    PlatformSuperAdminConsoleScreen(
+                                        viewModel = governanceViewModel,
+                                        isPlatformSuperAdmin = isPlatformSuperAdmin,
+                                        onRegisterKnownCompany = { cid ->
+                                            tenantSwitcherViewModel.registerKnownCompanyId(cid)
+                                        },
+                                        onBack = { currentRoute = SentinelRoute.DASHBOARD }
+                                    )
+                                }
+                                SentinelRoute.COMPANY_ADMIN_CONSOLE -> {
+                                    CompanyAdminConsoleScreen(
+                                        activeContext = activeTenantContext,
+                                        viewModel = governanceViewModel,
+                                        onBack = { currentRoute = SentinelRoute.DASHBOARD }
+                                    )
+                                }
+                                SentinelRoute.AUDIT_AND_RECOVERY -> {
+                                    AuditAndRecoveryHubScreen(
+                                        activeContext = activeTenantContext,
+                                        viewModel = governanceViewModel,
+                                        onBack = { currentRoute = SentinelRoute.DASHBOARD }
+                                    )
+                                }
                         }
                     }
                 }
             }
+        }
+
+        if (showTenantSwitcherSheet) {
+            CompanySiteSwitcherSheet(
+                activeContext = activeTenantContext,
+                authorizedSites = authorizedSites,
+                isPlatformSuperAdmin = isPlatformSuperAdmin,
+                isBusy = switcherBusy,
+                onSelectEntry = { entry ->
+                    if (entry.isLegacyWorkspace) {
+                        tenantSwitcherViewModel.selectLegacyWorkspace()
+                    } else {
+                        tenantSwitcherViewModel.selectMultiCompanySite(entry.companyId, entry.siteId)
+                    }
+                },
+                onOpenJoinCompanySite = { showJoinCompanySiteDialog = true },
+                onOpenPlatformAdminConsole = { currentRoute = SentinelRoute.PLATFORM_ADMIN_CONSOLE },
+                onOpenCompanyAdminConsole = { currentRoute = SentinelRoute.COMPANY_ADMIN_CONSOLE },
+                onOpenAuditAndRecovery = { currentRoute = SentinelRoute.AUDIT_AND_RECOVERY },
+                onDismiss = { showTenantSwitcherSheet = false }
+            )
+        }
+
+        if (showJoinCompanySiteDialog) {
+            JoinCompanySiteDialog(
+                state = inviteRedemptionState,
+                onPreviewInvite = { first, second ->
+                    tenantSwitcherViewModel.previewCompanyInvite(first, second)
+                },
+                onEnrollWithPreApproval = { cid, sid ->
+                    tenantSwitcherViewModel.enrollWithPreApproval(cid, sid)
+                },
+                onReset = { tenantSwitcherViewModel.clearInviteState() },
+                onDismiss = { showJoinCompanySiteDialog = false }
+            )
         }
 
         if (showNotificationsSheet) {
