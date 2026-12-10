@@ -1,75 +1,50 @@
-# Sentinel Safe — Zero-Coding GitHub APK Publishing Guide
+# Sentinel Safe — Zero-Setup Signed Release APK Guide (100% Free)
 
 Repository: **`https://github.com/rhsingh114/Sentinel-Safe`**
 
-You do **not** need to write code, install Android Studio, or upload APK files manually. Every time you push Sentinel Safe from AI Studio to GitHub, GitHub Actions automatically builds and publishes **`SentinelSafe.apk`**.
+You do **not** need PowerShell, Java, Android Studio, manual APK uploads, or a paid Google Play Console account ($25). Every time you click **Push to GitHub** in AI Studio, GitHub Actions automatically builds a **clean, non-debuggable Signed Release APK** (`SentinelSafe.apk`), verifies it with **`apksigner`** and **`aapt2`**, and publishes it to your permanent download link.
 
 ---
 
-## Step 1: Enable Write Permission Once on GitHub (10 Seconds)
+## Step 1: Click "Push to GitHub" in AI Studio (Works With Zero Setup)
 
-1. Open `https://github.com/rhsingh114/Sentinel-Safe/settings/actions`
-2. Scroll down to **Workflow permissions**
-3. Select **Read and write permissions** and click **Save**
-
-## Step 2: Push Your App from AI Studio
-
-1. In **Google AI Studio**, open the top-right menu and click **Push to GitHub**.
-2. Push to **`rhsingh114/Sentinel-Safe`** (keep the repository **Public** so anyone with the link can download `SentinelSafe.apk`).
-
----
-
-## Step 3: Wait for the Green Checkmark (2–4 Minutes)
-
-1. Open your Actions page:
-   `https://github.com/rhsingh114/Sentinel-Safe/actions`
-2. Click **Publish SentinelSafe.apk** and wait for the **green checkmark**.
-3. Once green, your APK is live on the Releases page:
-   `https://github.com/rhsingh114/Sentinel-Safe/releases`
-
-> **Note:** Until the first green build finishes, the direct download link shows 404. Once green, the link works permanently. Even before checking Releases, each run also attaches a backup **`SentinelSafe-APK`** download right inside the Actions run page.
-> **Manual 1-Click Rebuild:** Open `https://github.com/rhsingh114/Sentinel-Safe/actions/workflows/publish-apk.yml` and click **Run workflow**.
-
----
-
-## Step 3: Copy Your Permanent Direct Download Link
-
-Copy and share this exact link anywhere (WhatsApp, email, QR code):
+1. In **Google AI Studio**, open the top-right menu and click **Push to GitHub** → **`rhsingh114/Sentinel-Safe`**.
+2. Wait **2–4 minutes** for the green checkmark at **`https://github.com/rhsingh114/Sentinel-Safe/actions`**.
+3. Share your permanent 100% free download link anywhere (WhatsApp, email, QR code):
 
 ```text
 https://github.com/rhsingh114/Sentinel-Safe/releases/latest/download/SentinelSafe.apk
 ```
 
+> **Need an APK right this second?** You can also download a ready-signed APK directly inside **Google AI Studio → Settings (⚙️) → Build / Download APK**.
+
 ---
 
-## Step 4: Connect In-App Live Update Alerts (Copy & Paste)
+## Step 2 (Recommended Once — 30 Seconds, Zero PowerShell): Keep Google Sign-In & Smooth Updates Working Forever
+
+Because AI Studio hides `debug.keystore.base64` when exporting to GitHub, pasting it **once** into GitHub Secrets lets GitHub automatically build a **true non-debuggable Release APK** carrying the exact signature already registered in Firebase for **Google Sign-In** (no PowerShell, no Java, and no Firebase Console changes needed!):
+
+1. In **Google AI Studio's** left file list, click **`debug.keystore.base64`**, press **Ctrl+A**, then **Ctrl+C**.
+2. Open **`https://github.com/rhsingh114/Sentinel-Safe/settings/secrets/actions`** and click **New repository secret**:
+   - **Name:** `DEBUG_KEYSTORE_BASE64`
+   - **Secret:** press **Ctrl+V**
+3. Click **Add secret**.
+4. Open **`https://github.com/rhsingh114/Sentinel-Safe/actions/workflows/publish-apk.yml`** and click **Run workflow** (or push from AI Studio).
+
+From that moment on, every push automatically publishes a **verified non-debuggable Release APK** with working **Google Sign-In** and seamless in-place upgrades!
+
+---
+
+## Step 3: Connect In-App Live Update Alerts (Optional)
 
 1. Open **Sentinel Safe** on your phone signed in as **Super-Admin**.
-2. Open the side menu → **Site Profile & Security** → scroll to the **App Updates** card.
-3. Paste your permanent GitHub link into **Update Link**:
-   ```text
-   https://github.com/rhsingh114/Sentinel-Safe/releases/latest/download/SentinelSafe.apk
-   ```
-4. Enter the new version number and release notes, then tap **Publish Update**.
-5. Installed phones will display the live update banner pointing straight to your latest `SentinelSafe.apk`.
+2. Open the side menu → **Site Profile & Security** → scroll to **App Updates**.
+3. Paste `https://github.com/rhsingh114/Sentinel-Safe/releases/latest/download/SentinelSafe.apk` into **Update Link**, enter the version number and notes, and tap **Publish Update**.
 
 ---
 
-## Step 5 (Recommended Once): Keep Google Sign-In & Smooth Upgrades Working
+## Installing on Android Phones (Important Play Protect Note)
 
-AI Studio strips `debug.keystore.base64` when pushing to GitHub, so the workflow automatically generates a fallback keystore so your build never fails. However, for **Google Sign-In** and **in-place APK upgrades** to work seamlessly across every future build, save a consistent keystore once in GitHub Secrets:
-
-### Option A — Reuse Your AI Studio Key (Easiest, Matches Existing Firebase SHA-1)
-1. In AI Studio's file explorer, open `debug.keystore.base64` and copy all the text inside.
-2. On GitHub, open `https://github.com/rhsingh114/Sentinel-Safe/settings/secrets/actions` → **New repository secret**:
-   - **Name:** `DEBUG_KEYSTORE_BASE64`
-   - **Secret:** *(paste the text you copied)*
-3. Click **Add secret**, then re-run **Publish SentinelSafe.apk**. Google Sign-In and in-place updates will now match AI Studio automatically!
-
-### Option B — Custom Production Upload Key (For Play Store / Long-Term Release)
-Add these 3 secrets at `https://github.com/rhsingh114/Sentinel-Safe/settings/secrets/actions`:
-- `RELEASE_KEYSTORE_BASE64` — Base64 text of your `my-upload-key.jks` file (alias `upload`)
-- `STORE_PASSWORD` — Your keystore password
-- `KEY_PASSWORD` — Your key password
-
-Then add the **Signing SHA-1** shown in your GitHub Release notes to your Android app in **Firebase Console → Project Settings** so Google Sign-In works with your release key.
+- **First-Time Sideload Prompt:** On Android 13–16, **any** APK downloaded outside Google Play Store shows Google Play Protect's one-time **"App scan recommended"** dialog. Tap **Scan app** (wait ~5–10 seconds, then tap **Install** — do **not** tap *"Don't install app"*).
+- **If an older test build was installed before:** Go to **Settings → Apps → Sentinel Safe → ⋮ (top right) → Uninstall for all users** (also check Work Profile / Dual Apps), then tap `SentinelSafe.apk` again.
+- **Google Play Store (Optional Future Upgrade):** Only publishing an `.aab` on Google Play Console (Google's one-time $25 fee) removes sideload prompts completely on brand-new phones. If you ever create your own Play Store upload key later, add `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` to GitHub Secrets and the workflow will automatically use it as Tier 1.

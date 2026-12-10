@@ -7,7 +7,4 @@
 <full-backup-content>
     <include domain="sharedpref" path="." />
     <exclude domain="sharedpref" path="sentinel_biometric_lock_prefs.xml" />
-    <exclude domain="database" path="." />
-    <exclude domain="file" path="." />
-    <exclude domain="external" path="." />
 </full-backup-content>
