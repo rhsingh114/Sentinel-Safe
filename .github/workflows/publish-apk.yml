@@ -23,6 +23,8 @@ jobs:
   build-and-publish-apk:
     name: Build & Publish SentinelSafe.apk
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -50,6 +52,16 @@ jobs:
             if [ -n "$SDKMANAGER" ]; then
               yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
             fi
+          fi
+
+      - name: Restore optional google-services.json from secret
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret..."
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > app/google-services.json
+            echo "RESTORED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
           fi
 
       - name: Make Gradle wrapper executable
@@ -118,6 +130,15 @@ jobs:
           (cd dist && sha256sum SentinelSafe.apk > SentinelSafe.apk.sha256)
           ls -lh dist/
 
+      - name: Upload SentinelSafe.apk build artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SentinelSafe-APK
+          path: |
+            dist/SentinelSafe.apk
+            dist/SentinelSafe.apk.sha256
+          if-no-files-found: error
+
       - name: Prepare GitHub Release notes
         env:
           CUSTOM_NOTES: ${{ github.event.inputs.release_notes }}
@@ -148,25 +169,22 @@ jobs:
           } > dist/RELEASE_NOTES.md
 
       - name: Publish SentinelSafe.apk to GitHub Releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          RELEASE_TAG="latest"
-          RELEASE_TITLE="Sentinel Safe v${{ steps.app_meta.outputs.version_name }} (Latest APK)"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.app_meta.outputs.version_name }}-apk
+          name: Sentinel Safe v${{ steps.app_meta.outputs.version_name }} (Latest APK)
+          body_path: dist/RELEASE_NOTES.md
+          make_latest: "true"
+          fail_on_unmatched_files: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: |
+            dist/SentinelSafe.apk
+            dist/SentinelSafe.apk.sha256
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/SentinelSafe.apk dist/SentinelSafe.apk.sha256 --clobber
-            gh release edit "$RELEASE_TAG" \
-              --title "$RELEASE_TITLE" \
-              --notes-file dist/RELEASE_NOTES.md \
-              --latest
-          else
-            gh release create "$RELEASE_TAG" dist/SentinelSafe.apk dist/SentinelSafe.apk.sha256 \
-              --title "$RELEASE_TITLE" \
-              --notes-file dist/RELEASE_NOTES.md \
-              --latest
-          fi
-
-      - name: Clean up temporary keystores
+      - name: Clean up temporary sensitive files
         if: always()
-        run: rm -f my-upload-key.jks debug.keystore
+        run: |
+          rm -f my-upload-key.jks debug.keystore
+          if [ "$RESTORED_GOOGLE_SERVICES" = "true" ]; then
+            rm -f app/google-services.json
+          fi

@@ -150,7 +150,13 @@ class AuthManager(private val appContext: Context) {
 
     private fun resolveWebClientId(): String? {
         return runCatching {
-            appContext.getString(R.string.default_web_client_id).trim().takeIf { it.isNotEmpty() }
+            val resId = appContext.resources.getIdentifier(
+                "default_web_client_id",
+                "string",
+                appContext.packageName
+            )
+            if (resId == 0) null
+            else appContext.getString(resId).trim().takeIf { it.isNotEmpty() }
         }.getOrNull()
     }
 

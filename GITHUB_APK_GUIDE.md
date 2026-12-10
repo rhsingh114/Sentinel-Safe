@@ -6,14 +6,20 @@ You do **not** need to write code, install Android Studio, or upload APK files m
 
 ---
 
-## Step 1: Push Your App from AI Studio
+## Step 1: Enable Write Permission Once on GitHub (10 Seconds)
+
+1. Open `https://github.com/rhsingh114/Sentinel-Safe/settings/actions`
+2. Scroll down to **Workflow permissions**
+3. Select **Read and write permissions** and click **Save**
+
+## Step 2: Push Your App from AI Studio
 
 1. In **Google AI Studio**, open the top-right menu and click **Push to GitHub**.
 2. Push to **`rhsingh114/Sentinel-Safe`** (keep the repository **Public** so anyone with the link can download `SentinelSafe.apk`).
 
 ---
 
-## Step 2: Wait for the Green Checkmark (3–5 Minutes)
+## Step 3: Wait for the Green Checkmark (2–4 Minutes)
 
 1. Open your Actions page:
    `https://github.com/rhsingh114/Sentinel-Safe/actions`
@@ -21,7 +27,7 @@ You do **not** need to write code, install Android Studio, or upload APK files m
 3. Once green, your APK is live on the Releases page:
    `https://github.com/rhsingh114/Sentinel-Safe/releases`
 
-> **Note:** Until the first green build finishes, the direct download link shows 404. Once green, the link works permanently.
+> **Note:** Until the first green build finishes, the direct download link shows 404. Once green, the link works permanently. Even before checking Releases, each run also attaches a backup **`SentinelSafe-APK`** download right inside the Actions run page.
 > **Manual 1-Click Rebuild:** Open `https://github.com/rhsingh114/Sentinel-Safe/actions/workflows/publish-apk.yml` and click **Run workflow**.
 
 ---
