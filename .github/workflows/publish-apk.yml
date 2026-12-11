@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build-and-publish-apk:
-    name: Build & Publish Universal Release SentinelSafe.apk
+    name: Build & Publish Clean Signed Release SentinelSafe.apk
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -64,8 +64,8 @@ jobs:
             echo "RESTORED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
           fi
 
-      - name: Make Gradle wrapper executable
-        run: chmod +x ./gradlew
+      - name: Make Gradle wrapper and signing script executable
+        run: chmod +x ./gradlew scripts/sign_and_verify_release.sh
 
       - name: Extract app version metadata
         id: app_meta
@@ -77,7 +77,7 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
 
-      - name: Build & sign universal v1+v2+v3 Release APK
+      - name: Build, 16KB-align, clean-sign (v1+v2+v3) & verify Release APK
         id: build_apk
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -87,7 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          rm -f my-upload-key.jks tmp-source.keystore dist/SentinelSafe-aligned.apk dist/SentinelSafe.apk
+          rm -f my-upload-key.jks tmp-source.keystore dist/SentinelSafe.apk dist/SentinelSafe.apk.sha256
 
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
             echo "Tier 1: Using permanent custom Release upload keystore from GitHub Secrets..."
@@ -148,90 +148,13 @@ jobs:
           ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$RELEASE_APK" ]; then
-            echo "::error::Expected signed release APK at ${RELEASE_APK} was not produced."
-            exit 1
-          fi
+          bash scripts/sign_and_verify_release.sh \
+            "$RELEASE_APK" \
+            "dist/SentinelSafe.apk" \
+            "${PWD}/my-upload-key.jks" \
+            "upload"
 
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          BUILD_TOOLS_DIR=$(ls -1d "$SDK_ROOT"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
-          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
-          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
-
-          if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$ZIPALIGN" ] || [ ! -x "$APKSIGNER" ]; then
-            echo "::error::Android build-tools (zipalign / apksigner) not found under ${SDK_ROOT}/build-tools."
-            exit 1
-          fi
-
-          echo "16KB page-aligning Release APK with zipalign..."
-          "$ZIPALIGN" -f -P 16 4 "$RELEASE_APK" dist/SentinelSafe-aligned.apk
-
-          echo "Signing Release APK with universal APK Signature Schemes v1 + v2 + v3..."
-          "$APKSIGNER" sign \
-            --ks my-upload-key.jks \
-            --ks-key-alias upload \
-            --ks-pass "pass:${STORE_PASSWORD}" \
-            --key-pass "pass:${KEY_PASSWORD}" \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out dist/SentinelSafe.apk \
-            dist/SentinelSafe-aligned.apk
-
-          rm -f dist/SentinelSafe-aligned.apk
-          (cd dist && sha256sum SentinelSafe.apk > SentinelSafe.apk.sha256)
           ls -lh dist/
-
-      - name: Verify 16KB alignment, universal v1+v2+v3 signature & non-debuggable Release
-        id: verify_apk
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          BUILD_TOOLS_DIR=$(ls -1d "$SDK_ROOT"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
-          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
-          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
-          AAPT2="${BUILD_TOOLS_DIR}/aapt2"
-
-          if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$ZIPALIGN" ] || [ ! -x "$APKSIGNER" ] || [ ! -x "$AAPT2" ]; then
-            echo "::error::Android build-tools (zipalign / apksigner / aapt2) not found under ${SDK_ROOT}/build-tools."
-            exit 1
-          fi
-
-          echo "Checking 16KB page alignment..."
-          "$ZIPALIGN" -c -P 16 4 dist/SentinelSafe.apk
-
-          echo "Running apksigner verify --verbose --print-certs..."
-          SIGN_OUT=$("$APKSIGNER" verify --verbose --print-certs dist/SentinelSafe.apk)
-          printf '%s\n' "$SIGN_OUT"
-
-          for SCHEME in \
-            'Verified using v2 scheme (APK Signature Scheme v2): true' \
-            'Verified using v3 scheme (APK Signature Scheme v3): true'; do
-            if ! printf '%s\n' "$SIGN_OUT" | grep -qF "$SCHEME"; then
-              echo "::error::Missing required APK signature verification: ${SCHEME}"
-              exit 1
-            fi
-          done
-
-          RAW_SHA1=$(printf '%s\n' "$SIGN_OUT" | awk -F': ' '/Signer #1 certificate SHA-1 digest:/ {print $2; exit}')
-          RAW_SHA256=$(printf '%s\n' "$SIGN_OUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')
-
-          SIGNING_SHA1=$(printf '%s' "$RAW_SHA1" | sed 's/../&:/g; s/:$//' | tr '[:lower:]' '[:upper:]')
-          SIGNING_SHA256=$(printf '%s' "$RAW_SHA256" | sed 's/../&:/g; s/:$//' | tr '[:lower:]' '[:upper:]')
-
-          echo "Running aapt2 dump badging to confirm Release APK is non-debuggable..."
-          BADGING=$("$AAPT2" dump badging dist/SentinelSafe.apk)
-          if printf '%s\n' "$BADGING" | grep -q '^application-debuggable'; then
-            echo "::error::Refusing to publish: APK is flagged application-debuggable!"
-            exit 1
-          fi
-
-          PKG_LINE=$(printf '%s\n' "$BADGING" | grep '^package:' | head -n 1)
-          echo "Verified package metadata: ${PKG_LINE}"
-          echo "Verified 16KB-aligned, non-debuggable Release APK (v1 + v2 + v3 signatures all valid)."
-
-          echo "signing_sha1=${SIGNING_SHA1:-Unavailable}" >> "$GITHUB_OUTPUT"
-          echo "signing_sha256=${SIGNING_SHA256:-Unavailable}" >> "$GITHUB_OUTPUT"
 
       - name: Upload SentinelSafe.apk build artifact (backup)
         uses: actions/upload-artifact@v4
@@ -249,15 +172,15 @@ jobs:
           SHA256=$(awk '{print $1}' dist/SentinelSafe.apk.sha256)
           APK_SIZE=$(du -h dist/SentinelSafe.apk | awk '{print $1}')
           {
-            echo "## Sentinel Safe — Universal Signed Release APK"
+            echo "## Sentinel Safe — Clean Signed Release APK"
             echo ""
             echo "Tap **SentinelSafe.apk** below to download and install on Android."
             echo ""
             echo "- **File:** \`SentinelSafe.apk\` (${APK_SIZE})"
             echo "- **Version:** \`v${{ steps.app_meta.outputs.version_name }}\` (Build \`${{ steps.app_meta.outputs.version_code }}\`)"
-            echo "- **Build Verification:** ${{ steps.build_apk.outputs.signing_mode }} (16KB aligned, \`apksigner\` v1+v2+v3 verified, \`debuggable=false\`)"
-            echo "- **Signing SHA-1:** \`${{ steps.verify_apk.outputs.signing_sha1 }}\`"
-            echo "- **Signing SHA-256:** \`${{ steps.verify_apk.outputs.signing_sha256 }}\`"
+            echo "- **Build Verification:** ${{ steps.build_apk.outputs.signing_mode }} (stale signatures stripped, 16KB aligned, \`apksigner\` v1+v2+v3 verified, \`debuggable=false\`)"
+            echo "- **Signing SHA-1:** \`${{ steps.build_apk.outputs.signing_sha1 }}\`"
+            echo "- **Signing SHA-256:** \`${{ steps.build_apk.outputs.signing_sha256 }}\`"
             echo "- **Commit:** \`${GITHUB_SHA::7}\`"
             echo "- **APK SHA-256:** \`${SHA256}\`"
             echo ""
@@ -268,10 +191,10 @@ jobs:
             echo ""
             echo "### Android Install Notes"
             echo "- If **Google Play Protect** asks *\"App scan recommended\"* on your first install, tap **Scan app** (wait ~5–10 seconds, then tap **Install** — do **not** tap *Don't install app*)."
-            echo "- If an older test build was ever installed on this phone and Android says *\"App not installed\"*, open **Settings → Apps → Sentinel Safe → ⋮ → Uninstall for all users** (also check Work Profile / Dual Apps / Second Space), then install again."
+            echo "- **Checking Signature Alignment:** Open **Sentinel Safe → Site Profile & Security → Verify Build & Signing Certificate** to compare your installed SHA-1 with the **Signing SHA-1** above. If they differ, first uninstall completely (**Settings → Apps → Sentinel Safe → ⋮ → Uninstall for all users** + check Dual Apps / Work Profile) before installing."
             if [ "${{ steps.build_apk.outputs.signing_tier }}" = "tier3" ]; then
               echo ""
-              echo "> **Owner Tip (20-Second One-Time Fix for Google Sign-In & Residual-Signature Phones):** Copy the text from \`debug.keystore.base64\` in AI Studio once into GitHub Secret \`DEBUG_KEYSTORE_BASE64\` at \`https://github.com/${GITHUB_REPOSITORY}/settings/secrets/actions\` (zero PowerShell, zero Firebase Console edits)."
+              echo "> **Owner Tip (20-Second One-Time Fix for Google Sign-In & Residual-Signature Phones):** Copy \`debug.keystore.base64\` from AI Studio once into GitHub Secret \`DEBUG_KEYSTORE_BASE64\` at \`https://github.com/${GITHUB_REPOSITORY}/settings/secrets/actions\` (zero PowerShell, zero Firebase Console edits)."
             fi
             if [ -n "$CUSTOM_NOTES" ]; then
               echo ""
@@ -297,7 +220,7 @@ jobs:
       - name: Clean up temporary sensitive files
         if: always()
         run: |
-          rm -f my-upload-key.jks tmp-source.keystore debug.keystore dist/SentinelSafe-aligned.apk
+          rm -f my-upload-key.jks tmp-source.keystore debug.keystore
           if [ "${RESTORED_GOOGLE_SERVICES:-false}" = "true" ]; then
             rm -f app/google-services.json
           fi

@@ -272,7 +272,12 @@ fun SiteProfileAppUpdateCard(
     var minSupportedText by remember { mutableStateOf((live?.minSupportedVersionCode ?: state.installedVersionCode).toString()) }
     var releaseTitle by remember { mutableStateOf(live?.releaseTitle?.ifBlank { "Sentinel Safe New Release" } ?: "Sentinel Safe New Release") }
     var releaseNotes by remember { mutableStateOf(live?.releaseNotes.orEmpty()) }
-    var updateUrl by remember { mutableStateOf(live?.updateUrl.orEmpty()) }
+    var updateUrl by remember {
+        mutableStateOf(
+            live?.updateUrl?.ifBlank { ApkSignatureInspector.DEFAULT_GITHUB_RELEASE_APK_URL }
+                ?: ApkSignatureInspector.DEFAULT_GITHUB_RELEASE_APK_URL
+        )
+    }
     var forceUpdate by remember { mutableStateOf(live?.forceUpdate ?: false) }
 
     LaunchedEffect(live?.latestVersionCode, live?.updatedAtMillis) {
@@ -282,7 +287,7 @@ fun SiteProfileAppUpdateCard(
             minSupportedText = live.minSupportedVersionCode.toString()
             releaseTitle = live.releaseTitle.ifBlank { "Sentinel Safe v${live.latestVersionName}" }
             releaseNotes = live.releaseNotes
-            updateUrl = live.updateUrl
+            updateUrl = live.updateUrl.ifBlank { ApkSignatureInspector.DEFAULT_GITHUB_RELEASE_APK_URL }
             forceUpdate = live.forceUpdate
         }
     }
@@ -415,6 +420,11 @@ fun SiteProfileAppUpdateCard(
                     fontWeight = FontWeight.Medium
                 )
             }
+
+            ApkSignatureVerificationSection(
+                versionName = state.installedVersionName,
+                versionCode = state.installedVersionCode
+            )
 
             // Super-Admin Live Parallel Release Broadcaster
             if (isSuperAdmin) {
