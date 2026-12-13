@@ -658,6 +658,12 @@ object EhsAssistantEngine {
                 message = "Access the latest safety documents, SOPs, guidelines and reference materials."
             )
 
+            SentinelRoute.ICLEAN_EHS_DOCUMENTS -> EhsAssistantState(
+                expression = MascotExpression.DOCUMENT_VERIFIED,
+                moduleLabel = "ICLEAN EHS DOCUMENTS",
+                message = "Share PDF, Excel, Image, and Word (.docx) files live with every logged-in teammate in this workspace."
+            )
+
             SentinelRoute.GOOD_PRACTICES -> EhsAssistantState(
                 expression = MascotExpression.SUCCESS,
                 moduleLabel = "Good Practices",
@@ -677,6 +683,12 @@ object EhsAssistantEngine {
                 expression = MascotExpression.WELCOME,
                 moduleLabel = "Team & Auto-Approval",
                 message = "Manage pre-approved team emails and site invite codes so iCLEAN staff onboard seamlessly."
+            )
+
+            SentinelRoute.EHS_TEAM_CONTACTS -> EhsAssistantState(
+                expression = MascotExpression.WELCOME,
+                moduleLabel = "EHS Team Contacts",
+                message = "Reach synced site teammates in one tap via WhatsApp safety templates, direct call, or save to phone contacts."
             )
 
             SentinelRoute.SITE_PROFILE -> EhsAssistantState(

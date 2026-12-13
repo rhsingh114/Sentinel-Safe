@@ -225,7 +225,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'ownerUid', 'companyName', 'siteName', 'siteLocation', 'logoBase64', 'inviteCode',
                'openingManDays', 'openingManHours', 'openingWorkingDays', 'companyDisplayName',
-               'autoApproveInviteJoins', 'createdAt', 'updatedAt'
+               'autoApproveInviteJoins', 'pcPortalUrl', 'createdAt', 'updatedAt'
              ]) &&
              data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
              data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
@@ -237,6 +237,7 @@ service cloud.firestore {
              (!('openingWorkingDays' in data) || (data.openingWorkingDays is int && data.openingWorkingDays >= 0 && data.openingWorkingDays <= 100000)) &&
              (!('companyDisplayName' in data) || (data.companyDisplayName is string && data.companyDisplayName.size() <= 200)) &&
              (!('autoApproveInviteJoins' in data) || data.autoApproveInviteJoins is bool) &&
+             (!('pcPortalUrl' in data) || data.pcPortalUrl == null || (data.pcPortalUrl is string && (data.pcPortalUrl == '' || (data.pcPortalUrl.size() <= 500 && data.pcPortalUrl.matches('^https://.+'))))) &&
              isValidInviteCode(data.inviteCode) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -249,7 +250,8 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'uid', 'workspaceId', 'email', 'displayName', 'role', 'status',
-               'approvedByUid', 'profilePhotoBase64', 'requestedAt', 'updatedAt'
+               'approvedByUid', 'profilePhotoBase64', 'designation', 'phoneNumber',
+               'department', 'employeeId', 'requestedAt', 'updatedAt'
              ]) &&
              data.uid is string && data.uid == memberUid &&
              data.workspaceId is string && data.workspaceId == wsId &&
@@ -259,7 +261,32 @@ service cloud.firestore {
              data.status is string && data.status in ['PENDING', 'APPROVED', 'REVOKED'] &&
              data.approvedByUid is string && data.approvedByUid.size() <= 128 &&
              (!('profilePhotoBase64' in data) || data.profilePhotoBase64 == null || (data.profilePhotoBase64 is string && data.profilePhotoBase64.size() <= 180000)) &&
+             (!('designation' in data) || (data.designation is string && data.designation.size() <= 120)) &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32)) &&
+             (!('department' in data) || (data.department is string && data.department.size() <= 150)) &&
+             (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 64)) &&
              data.requestedAt is timestamp && data.requestedAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+               'uid', 'fullName', 'designation', 'phoneNumber', 'department',
+               'employeeId', 'email', 'profileCompleted', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'uid', 'fullName', 'designation', 'phoneNumber', 'department',
+               'employeeId', 'email', 'profileCompleted', 'createdAt', 'updatedAt'
+             ]) &&
+             data.uid is string && data.uid == uid &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 150 &&
+             data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 120 &&
+             data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 32 &&
+             data.department is string && data.department.size() >= 1 && data.department.size() <= 150 &&
+             data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 64 &&
+             data.email is string && data.email.size() <= 200 &&
+             data.profileCompleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -270,12 +297,13 @@ service cloud.firestore {
                'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'uid', 'email', 'displayName', 'companyName', 'siteName',
+               'uid', 'email', 'phoneNumber', 'displayName', 'companyName', 'siteName',
                'siteLocation', 'reason', 'status', 'reviewedByEmail',
-               'createdAt', 'updatedAt'
+               'expiresAt', 'createdAt', 'updatedAt'
              ]) &&
              data.uid is string && data.uid == uid &&
              data.email is string && data.email.size() <= 200 &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32)) &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 150 &&
              data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 200 &&
              data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 200 &&
@@ -283,6 +311,7 @@ service cloud.firestore {
              data.reason is string && data.reason.size() <= 500 &&
              data.status is string && data.status in ['PENDING', 'APPROVED', 'DECLINED'] &&
              data.reviewedByEmail is string && data.reviewedByEmail.size() <= 200 &&
+             (!('expiresAt' in data) || data.expiresAt == null || (data.expiresAt is timestamp && data.expiresAt <= request.time + duration.value(25, 'h'))) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -339,8 +368,9 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'companyName', 'siteName', 'siteLocation', 'logoBase64', 'inviteCode',
                          'openingManDays', 'openingManHours', 'openingWorkingDays', 'companyDisplayName',
-                         'autoApproveInviteJoins', 'updatedAt'
-                       ]);
+                         'autoApproveInviteJoins', 'pcPortalUrl', 'updatedAt'
+                       ]) &&
+                       (!incoming().diff(existing()).affectedKeys().hasAny(['pcPortalUrl']) || isPlatformSuperAdmin());
 
       allow delete: if false;
 
@@ -403,14 +433,15 @@ service cloud.firestore {
                                'role', 'status', 'approvedByUid', 'updatedAt'
                              ])
                            ) ||
-                           // Member updating own displayName/email/profilePhotoBase64 without escalating role or status
+                           // Member updating own profile details without escalating role or status
                            (
                              request.auth.uid == memberUid &&
                              incoming().role == existing().role &&
                              incoming().status == existing().status &&
                              incoming().approvedByUid == existing().approvedByUid &&
                              incoming().diff(existing()).affectedKeys().hasOnly([
-                               'displayName', 'email', 'profilePhotoBase64', 'updatedAt'
+                               'displayName', 'email', 'profilePhotoBase64',
+                               'designation', 'phoneNumber', 'department', 'employeeId', 'updatedAt'
                              ])
                            )
                          );
@@ -420,6 +451,23 @@ service cloud.firestore {
           (isWorkspaceManager(workspaceId) && existing().role != 'SUPERUSER')
         );
       }
+    }
+
+    match /userProfiles/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == uid &&
+                       isValidUserProfile(incoming(), uid);
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == uid &&
+                       isValidUserProfile(incoming(), uid) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt;
+
+      allow delete: if false;
     }
 
     match /managerAccessRequests/{uid} {
@@ -435,22 +483,29 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidManagerAccessRequest(incoming(), uid) &&
                        incoming().uid == existing().uid &&
-                       incoming().createdAt == existing().createdAt &&
                        (
                          (
                            isPlatformSuperAdmin() &&
+                           incoming().createdAt == existing().createdAt &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'status', 'reviewedByEmail', 'updatedAt'
-                           ])
+                           ]) &&
+                           (
+                             incoming().status != 'APPROVED' ||
+                             (existing().status == 'PENDING' && isWithin24Hours(existing()))
+                           )
                          ) ||
                          (
                            request.auth.uid == uid &&
-                           existing().status == 'DECLINED' &&
+                           (
+                             existing().status == 'DECLINED' ||
+                             (existing().status == 'PENDING' && !isWithin24Hours(existing()))
+                           ) &&
                            incoming().status == 'PENDING' &&
                            incoming().reviewedByEmail == '' &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'displayName', 'email', 'companyName', 'siteName', 'siteLocation',
-                             'reason', 'status', 'reviewedByEmail', 'updatedAt'
+                             'displayName', 'email', 'phoneNumber', 'companyName', 'siteName', 'siteLocation',
+                             'reason', 'status', 'reviewedByEmail', 'expiresAt', 'createdAt', 'updatedAt'
                            ])
                          )
                        );
@@ -1023,7 +1078,7 @@ service cloud.firestore {
                'workspaceId', 'userId', 'submittedByName', 'serialNumber', 'customSerial', 'dateIso',
                'dayHotWork', 'dayGeneralCold', 'dayLifting', 'dayHeight', 'dayOtherPermits', 'totalDayPermits',
                'nightHotWork', 'nightGeneralCold', 'nightLifting', 'nightHeight', 'nightOtherPermits', 'totalNightPermits',
-               'grandTotal', 'remarks', 'createdAt', 'updatedAt',
+               'grandTotal', 'remarks', 'customCategoriesJson', 'createdAt', 'updatedAt',
                'lastEditedByUid', 'lastEditedByName', 'lastEditReason', 'editHistoryJson'
              ]) &&
              isValidId(data.workspaceId) &&
@@ -1046,6 +1101,7 @@ service cloud.firestore {
              data.totalNightPermits is int && data.totalNightPermits >= 0 && data.totalNightPermits <= 50000 &&
              data.grandTotal is int && data.grandTotal >= 0 && data.grandTotal <= 100000 &&
              data.remarks is string && data.remarks.size() <= 1000 &&
+             (!('customCategoriesJson' in data) || (data.customCategoriesJson is string && data.customCategoriesJson.size() <= 30000)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time &&
              data.lastEditedByUid is string && data.lastEditedByUid.size() <= 128 &&
@@ -1054,42 +1110,20 @@ service cloud.firestore {
              data.editHistoryJson is string && data.editHistoryJson.size() <= 30000;
     }
 
-    function canUpdate24hLockedDailyLog() {
-      return incoming().workspaceId == existing().workspaceId &&
+    function canSuperAdminUpdateDailyLog() {
+      return isPlatformSuperAdmin() &&
+             incoming().workspaceId == existing().workspaceId &&
              incoming().userId == existing().userId &&
              incoming().dateIso == existing().dateIso &&
              incoming().createdAt == existing().createdAt &&
              (
-               // Creator can freely update within 24 hours of submission
+               isWithin24Hours(existing()) ||
                (
-                 existing().userId == request.auth.uid &&
-                 isActiveWorkspaceMember(existing().workspaceId) &&
-                 isWithin24Hours(existing())
-               ) ||
-               // Manager can edit within 24h OR after 24h with mandatory audit reason (>= 3 chars)
-               (
-                 isWorkspaceManager(existing().workspaceId) &&
-                 (
-                   isWithin24Hours(existing()) ||
-                   (
-                     incoming().lastEditReason is string &&
-                     incoming().lastEditReason.size() >= 3 &&
-                     incoming().lastEditedByUid == request.auth.uid
-                   )
-                 )
+                 incoming().lastEditReason is string &&
+                 incoming().lastEditReason.size() >= 3 &&
+                 incoming().lastEditedByUid == request.auth.uid
                )
              );
-    }
-
-    function canDelete24hLockedDailyLog() {
-      return isSignedIn() && (
-        (
-          existing().userId == request.auth.uid &&
-          isActiveWorkspaceMember(existing().workspaceId) &&
-          isWithin24Hours(existing())
-        ) ||
-        isWorkspaceManager(existing().workspaceId)
-      );
     }
 
     match /dailyManpowerLogs/{logId} {
@@ -1100,6 +1134,7 @@ service cloud.firestore {
       allow list: if canReadWorkspaceSharedRecord(resource.data);
 
       allow create: if isValidId(logId) &&
+                       isPlatformSuperAdmin() &&
                        canCreateWorkspaceRecord(incoming()) &&
                        isValidDailyManpowerLog(incoming()) &&
                        logId == (incoming().workspaceId + '_' + incoming().dateIso) &&
@@ -1107,9 +1142,9 @@ service cloud.firestore {
 
       allow update: if isValidId(logId) &&
                        isValidDailyManpowerLog(incoming()) &&
-                       canUpdate24hLockedDailyLog();
+                       canSuperAdminUpdateDailyLog();
 
-      allow delete: if isValidId(logId) && canDelete24hLockedDailyLog();
+      allow delete: if isValidId(logId) && isPlatformSuperAdmin();
     }
 
     match /dailyPermitLogs/{logId} {
@@ -1120,6 +1155,7 @@ service cloud.firestore {
       allow list: if canReadWorkspaceSharedRecord(resource.data);
 
       allow create: if isValidId(logId) &&
+                       isPlatformSuperAdmin() &&
                        canCreateWorkspaceRecord(incoming()) &&
                        isValidDailyPermitLog(incoming()) &&
                        logId == (incoming().workspaceId + '_' + incoming().dateIso) &&
@@ -1127,9 +1163,51 @@ service cloud.firestore {
 
       allow update: if isValidId(logId) &&
                        isValidDailyPermitLog(incoming()) &&
-                       canUpdate24hLockedDailyLog();
+                       canSuperAdminUpdateDailyLog();
 
-      allow delete: if isValidId(logId) && canDelete24hLockedDailyLog();
+      allow delete: if isValidId(logId) && isPlatformSuperAdmin();
+    }
+
+    // ===== TATA QR CODES & QUICK MICROSOFT FORMS LINKS =====
+
+    function isValidTataQrCode(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'submittedByName', 'sortOrder', 'title',
+               'url', 'category', 'sourceType', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'submittedByName', 'sortOrder', 'title',
+               'url', 'category', 'sourceType', 'qrImageBase64', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.submittedByName is string && data.submittedByName.size() <= 150 &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.url is string && data.url.size() >= 8 && data.url.size() <= 2000 &&
+             data.url.matches('^https?://.+') &&
+             data.category is string && data.category.size() <= 80 &&
+             data.sourceType is string && data.sourceType in ['LINK', 'QR_SCAN', 'QR_IMAGE'] &&
+             (!('qrImageBase64' in data) || data.qrImageBase64 == null || (data.qrImageBase64 is string && data.qrImageBase64.size() <= 350000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /tataQrCodes/{itemId} {
+      allow get: if isValidId(itemId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(itemId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidTataQrCode(incoming());
+
+      allow update: if isValidId(itemId) &&
+                       canReadWorkspaceSharedRecord(existing()) &&
+                       isValidTataQrCode(incoming()) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(itemId) && canReadWorkspaceSharedRecord(existing());
     }
 
     // ===== TPI & PPE CERTIFICATE MANAGEMENT (CHUNKED FIRESTORE FILE STORAGE) =====
@@ -1343,7 +1421,7 @@ service cloud.firestore {
              data.moduleKey is string && data.moduleKey in [
                'OBSERVATION', 'GOOD_PRACTICE', 'TBT', 'PERMIT', 'CHECKLIST',
                'DAILY_MANPOWER', 'DAILY_PERMIT', 'KY', 'NEAR_MISS', 'CAPA',
-               'FIRST_AID', 'CERTIFICATE', 'SAFETY_LIBRARY', 'ORG_CHART', 'SITE_REFERENCE', 'WORKSPACE'
+               'FIRST_AID', 'CERTIFICATE', 'SAFETY_LIBRARY', 'ORG_CHART', 'SITE_REFERENCE', 'ICLEAN_DOCS', 'WORKSPACE'
              ] &&
              data.actionType is string && data.actionType in ['UPLOADED', 'UPDATED', 'STATUS_CHANGED'] &&
              data.recordId is string && data.recordId.size() <= 128 &&
@@ -1572,6 +1650,174 @@ service cloud.firestore {
       allow delete: if isValidId(chunkId) &&
                        resource != null &&
                        (isWorkspaceManager(existing().workspaceId) || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ===== ICLEAN EHS DOCUMENTS TEAM SHARING HUB (PDF, EXCEL, IMAGES, DOCX ONLY) =====
+    // All approved logged-in teammates can upload and view/download; Admins can update metadata or delete.
+
+    function isValidIcleanEhsDocument(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'uploadedByName', 'title', 'category', 'notes',
+               'fileName', 'fileType', 'fileExtension', 'mimeType', 'fileSizeBytes',
+               'chunkCount', 'fileRevisionId', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'uploadedByName', 'title', 'category', 'notes', 'tags',
+               'fileName', 'fileType', 'fileExtension', 'mimeType', 'fileSizeBytes',
+               'chunkCount', 'fileRevisionId', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 150 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.notes is string && data.notes.size() <= 600 &&
+             (!('tags' in data) || (data.tags is list && data.tags.size() <= 10)) &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 220 &&
+             data.fileType is string && data.fileType in ['PDF', 'EXCEL', 'IMAGE', 'DOCX'] &&
+             data.fileExtension is string && data.fileExtension in ['pdf', 'xls', 'xlsx', 'jpg', 'jpeg', 'png', 'webp', 'docx'] &&
+             data.mimeType is string && (
+               (data.fileType == 'PDF' && data.fileExtension == 'pdf' && data.mimeType == 'application/pdf') ||
+               (data.fileType == 'EXCEL' && data.fileExtension in ['xls', 'xlsx'] && data.mimeType in [
+                 'application/vnd.ms-excel',
+                 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+               ]) ||
+               (data.fileType == 'IMAGE' && data.fileExtension in ['jpg', 'jpeg', 'png', 'webp'] && data.mimeType in [
+                 'image/jpeg', 'image/png', 'image/webp'
+               ]) ||
+               (data.fileType == 'DOCX' && data.fileExtension == 'docx' &&
+                data.mimeType == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+             ) &&
+             data.fileSizeBytes is int && data.fileSizeBytes > 0 && data.fileSizeBytes <= 8388608 &&
+             data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 20 &&
+             data.fileRevisionId is string && data.fileRevisionId.size() >= 6 && data.fileRevisionId.size() <= 64 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /icleanEhsDocuments/{docId} {
+      allow get: if isValidId(docId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(docId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidIcleanEhsDocument(incoming());
+
+      allow update: if isValidId(docId) &&
+                       resource != null &&
+                       (
+                         isWorkspaceManager(existing().workspaceId) ||
+                         isWorkspaceOwner(existing().workspaceId) ||
+                         isPlatformSuperAdmin() ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           isActiveWorkspaceMember(existing().workspaceId)
+                         )
+                       ) &&
+                       isValidIcleanEhsDocument(incoming()) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'category', 'notes', 'tags', 'fileName', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(docId) &&
+                       resource != null &&
+                       (
+                         isWorkspaceManager(existing().workspaceId) ||
+                         isWorkspaceOwner(existing().workspaceId) ||
+                         isPlatformSuperAdmin()
+                       );
+    }
+
+    function isValidIcleanEhsCategory(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'createdByName', 'name', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'createdByName', 'name', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 150 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /icleanEhsCategories/{categoryId} {
+      allow get: if isValidId(categoryId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(categoryId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidIcleanEhsCategory(incoming());
+
+      allow update: if isValidId(categoryId) &&
+                       resource != null &&
+                       (
+                         isWorkspaceManager(existing().workspaceId) ||
+                         isWorkspaceOwner(existing().workspaceId) ||
+                         isPlatformSuperAdmin() ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           isActiveWorkspaceMember(existing().workspaceId)
+                         )
+                       ) &&
+                       isValidIcleanEhsCategory(incoming()) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(categoryId) &&
+                       resource != null &&
+                       (
+                         isWorkspaceManager(existing().workspaceId) ||
+                         isWorkspaceOwner(existing().workspaceId) ||
+                         isPlatformSuperAdmin()
+                       );
+    }
+
+    function isValidIcleanEhsDocumentChunk(data) {
+      return data.keys().hasAll([
+               'workspaceId', 'userId', 'documentId', 'fileRevisionId',
+               'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'workspaceId', 'userId', 'documentId', 'fileRevisionId',
+               'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+             ]) &&
+             isValidId(data.workspaceId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidId(data.documentId) &&
+             data.fileRevisionId is string && data.fileRevisionId.size() >= 6 && data.fileRevisionId.size() <= 64 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 20 &&
+             data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 20 &&
+             data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 900000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /icleanEhsDocumentChunks/{chunkId} {
+      allow get: if isValidId(chunkId) && resource != null && canReadWorkspaceSharedRecord(existing());
+      allow list: if canReadWorkspaceSharedRecord(resource.data);
+
+      allow create: if isValidId(chunkId) &&
+                       canCreateWorkspaceRecord(incoming()) &&
+                       isValidIcleanEhsDocumentChunk(incoming());
+
+      allow update: if false;
+
+      allow delete: if isValidId(chunkId) &&
+                       resource != null &&
+                       (
+                         isWorkspaceManager(existing().workspaceId) ||
+                         isWorkspaceOwner(existing().workspaceId) ||
+                         isPlatformSuperAdmin()
+                       );
     }
 
     // ===== REAL-TIME PARALLEL APP UPDATE BROADCAST (SUPER-ADMIN ONLY WRITES) =====

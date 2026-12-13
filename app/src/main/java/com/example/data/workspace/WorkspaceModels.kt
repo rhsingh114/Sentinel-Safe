@@ -52,6 +52,7 @@ data class WorkspaceInfo(
     val openingWorkingDays: Int = 0,
     val companyDisplayName: String = "",
     val autoApproveInviteJoins: Boolean = false,
+    val pcPortalUrl: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -84,6 +85,10 @@ data class WorkspaceMember(
     val status: String = MemberStatus.PENDING.storageValue,
     val approvedByUid: String = "",
     val profilePhotoBase64: String? = null,
+    val designation: String = "",
+    val phoneNumber: String = "",
+    val department: String = "",
+    val employeeId: String = "",
     @ServerTimestamp val requestedAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -102,6 +107,37 @@ data class WorkspaceMember(
     @get:Exclude
     val hasProfilePhoto: Boolean
         get() = !profilePhotoBase64.isNullOrBlank()
+
+    @get:Exclude
+    val displayTitle: String
+        get() = designation.trim().ifBlank {
+            if (roleEnum == WorkspaceRole.SUPERUSER) "Admin" else "Team Member"
+        }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val fullName: String = "",
+    val designation: String = "",
+    val phoneNumber: String = "",
+    val department: String = "",
+    val employeeId: String = "",
+    val email: String = "",
+    val profileCompleted: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @get:Exclude
+    val isComplete: Boolean
+        get() = profileCompleted &&
+            fullName.isNotBlank() &&
+            designation.isNotBlank() &&
+            phoneNumber.isNotBlank() &&
+            department.isNotBlank() &&
+            employeeId.isNotBlank()
 }
 
 enum class ManagerRequestStatus(val storageValue: String, val displayLabel: String) {
@@ -121,6 +157,7 @@ data class ManagerAccessRequest(
     @DocumentId val id: String = "",
     val uid: String = "",
     val email: String = "",
+    val phoneNumber: String = "",
     val displayName: String = "",
     val companyName: String = "",
     val siteName: String = "",
@@ -128,6 +165,7 @@ data class ManagerAccessRequest(
     val reason: String = "",
     val status: String = ManagerRequestStatus.PENDING.storageValue,
     val reviewedByEmail: String = "",
+    val expiresAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -138,6 +176,38 @@ data class ManagerAccessRequest(
     @get:Exclude
     val effectiveUid: String
         get() = uid.ifBlank { id }
+
+    @get:Exclude
+    val validityDeadlineMillis: Long?
+        get() = expiresAt?.toDate()?.time
+            ?: createdAt?.toDate()?.time?.plus(REQUEST_VALIDITY_MS)
+
+    @Exclude
+    fun isExpiredAt(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (statusEnum != ManagerRequestStatus.PENDING) return false
+        val deadline = validityDeadlineMillis ?: return false
+        return nowMillis >= deadline
+    }
+
+    @Exclude
+    fun remainingValidityLabel(nowMillis: Long = System.currentTimeMillis()): String {
+        if (statusEnum != ManagerRequestStatus.PENDING) return statusEnum.displayLabel
+        val deadline = validityDeadlineMillis ?: return "Valid · 24h window"
+        val remainingMs = deadline - nowMillis
+        if (remainingMs <= 0L) return "Expired · 24h elapsed"
+        val totalMinutes = (remainingMs / 60_000L).coerceAtLeast(1L)
+        val hours = totalMinutes / 60L
+        val mins = totalMinutes % 60L
+        return if (hours > 0L) {
+            "Valid · ${hours}h ${mins}m left"
+        } else {
+            "Valid · ${mins}m left"
+        }
+    }
+
+    companion object {
+        const val REQUEST_VALIDITY_MS: Long = 24L * 60L * 60L * 1000L
+    }
 }
 
 object WorkspaceAccessPolicy {

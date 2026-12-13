@@ -206,6 +206,110 @@ class FirestorePermitRepository(context: Context) {
         }
     }
 
+    suspend fun updateTbtOrChecklist(
+        module: PermitModuleType,
+        recordId: String,
+        workspaceId: String,
+        actorUid: String,
+        actorName: String,
+        customSerial: String,
+        date: String,
+        description: String,
+        location: String,
+        keptPhotoIds: List<String>,
+        newPhotos: List<EncodedPhoto>
+    ): Result<Unit> {
+        val col = if (module == PermitModuleType.TBT) tbtCol else checklistCol
+        return try {
+            val remainingSlots = (10 - keptPhotoIds.size).coerceAtLeast(0)
+            val uploadedIds = if (newPhotos.isNotEmpty() && remainingSlots > 0) {
+                ehsRepo.uploadPhotos(
+                    workspaceId, actorUid, module.collectionName, recordId, PhotoKind.PERMIT_PHOTO, newPhotos.take(remainingSlots)
+                ).getOrThrow()
+            } else emptyList()
+            val mergedPhotoIds = (keptPhotoIds + uploadedIds).take(10)
+
+            val updates = hashMapOf<String, Any>(
+                "customSerial" to customSerial.trim().take(80),
+                "date" to date,
+                "description" to description.trim().take(2000),
+                "location" to location.trim().take(200),
+                "photoIds" to mergedPhotoIds,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            col.document(recordId).update(updates).await()
+
+            notifRepo.broadcast(
+                workspaceId = workspaceId,
+                actorUid = actorUid,
+                actorName = actorName,
+                moduleKey = if (module == PermitModuleType.TBT) NotificationModuleKey.TBT else NotificationModuleKey.CHECKLIST,
+                actionType = NotificationActionType.UPDATED,
+                recordId = recordId,
+                recordTitle = "${customSerial.trim().ifBlank { module.tabLabel }} · $location",
+                summaryText = description.trim().take(120)
+            )
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.UPDATE, "${module.collectionName}/$recordId"))
+        }
+    }
+
+    suspend fun updatePermit(
+        recordId: String,
+        workspaceId: String,
+        actorUid: String,
+        actorName: String,
+        customSerial: String,
+        permitRequester: String,
+        permitIssued: String,
+        verifiedByEhs: String,
+        location: String,
+        date: String,
+        keptPhotoIds: List<String>,
+        newPhotos: List<EncodedPhoto>
+    ): Result<Unit> {
+        return try {
+            val remainingSlots = (10 - keptPhotoIds.size).coerceAtLeast(0)
+            val uploadedIds = if (newPhotos.isNotEmpty() && remainingSlots > 0) {
+                ehsRepo.uploadPhotos(
+                    workspaceId, actorUid, "permitRecords", recordId, PhotoKind.PERMIT_PHOTO, newPhotos.take(remainingSlots)
+                ).getOrThrow()
+            } else emptyList()
+            val mergedPhotoIds = (keptPhotoIds + uploadedIds).take(10)
+
+            val updates = hashMapOf<String, Any>(
+                "customSerial" to customSerial.trim().take(80),
+                "permitRequester" to permitRequester.trim().take(200),
+                "permitIssued" to permitIssued.trim().take(200),
+                "verifiedByEhs" to verifiedByEhs.trim().take(200),
+                "location" to location.trim().take(200),
+                "date" to date,
+                "photoIds" to mergedPhotoIds,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            permitCol.document(recordId).update(updates).await()
+
+            notifRepo.broadcast(
+                workspaceId = workspaceId,
+                actorUid = actorUid,
+                actorName = actorName,
+                moduleKey = NotificationModuleKey.PERMIT,
+                actionType = NotificationActionType.UPDATED,
+                recordId = recordId,
+                recordTitle = "${customSerial.trim().ifBlank { "Work Permit" }} · $location",
+                summaryText = "Updated · Req: $permitRequester · Verified by $verifiedByEhs"
+            )
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.UPDATE, "permitRecords/$recordId"))
+        }
+    }
+
     suspend fun deleteRecord(module: PermitModuleType, recordId: String, workspaceId: String = ""): Result<Unit> {
         val col = when (module) {
             PermitModuleType.TBT -> tbtCol

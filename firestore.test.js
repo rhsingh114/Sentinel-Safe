@@ -1776,4 +1776,647 @@ describe("Sentinel Safe Firestore Security Rules", () => {
     await assertFails(siteLogs(compAAdminDb).doc("log_valid_001").delete());
     await assertFails(siteLogs(platformDb).doc("log_valid_001").delete());
   });
+
+  test("ICLEAN EHS DOCUMENTS: teammates upload & read PDF/Excel/Image/DOCX; unsupported types blocked; Admins-only delete", async () => {
+    await testEnv.clearFirestore();
+    await seedWorkspace();
+    const now = recentTimestamp();
+
+    const superDb = dbFor(SUPER_ADMIN_UID, SUPER_ADMIN_EMAIL);
+    const officer1Db = dbFor(OFFICER_UID, "officer1@site.com");
+    const officer2Db = dbFor(OTHER_OFFICER_UID, "officer2@site.com");
+    const outsiderDb = dbFor(OUTSIDER_UID, "outsider@other.com");
+    const anonDb = dbFor(null);
+
+    const validExcelDoc = {
+      workspaceId: WS_ID,
+      userId: OFFICER_UID,
+      uploadedByName: "Officer One",
+      title: "Monthly PPE Inspection Register",
+      category: "CHECKLIST_REGISTER",
+      notes: "Updated for December shift",
+      fileName: "monthly_ppe_register.xlsx",
+      fileType: "EXCEL",
+      fileExtension: "xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      fileSizeBytes: 84200,
+      chunkCount: 1,
+      fileRevisionId: "rev_excel_001",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const validChunk = {
+      workspaceId: WS_ID,
+      userId: OFFICER_UID,
+      documentId: "idoc_excel_001",
+      fileRevisionId: "rev_excel_001",
+      chunkIndex: 0,
+      totalChunks: 1,
+      dataBase64: "UEsDBBQAAAAI",
+      createdAt: now,
+    };
+
+    // Approved teammate (Officer) CAN upload valid Excel, PDF, Image, and DOCX documents + chunks
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsDocumentChunks").doc("idoc_excel_001_rev_excel_001_0").set(validChunk)
+    );
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_excel_001").set(validExcelDoc)
+    );
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_docx_001").set({
+        ...validExcelDoc,
+        title: "Work Method Statement Draft",
+        category: "SOP_POLICY",
+        fileName: "wms_draft.docx",
+        fileType: "DOCX",
+        fileExtension: "docx",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        fileRevisionId: "rev_docx_001",
+      })
+    );
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_img_001").set({
+        ...validExcelDoc,
+        title: "Cleanroom Evacuation Map",
+        category: "SITE_PHOTO_MAP",
+        fileName: "evacuation_map.png",
+        fileType: "IMAGE",
+        fileExtension: "png",
+        mimeType: "image/png",
+        fileRevisionId: "rev_img_001",
+      })
+    );
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_pdf_001").set({
+        ...validExcelDoc,
+        title: "ISO 45001 Audit Checklist",
+        category: "AUDIT_INSPECTION",
+        fileName: "iso45001_audit.pdf",
+        fileType: "PDF",
+        fileExtension: "pdf",
+        mimeType: "application/pdf",
+        fileRevisionId: "rev_pdf_001",
+      })
+    );
+
+    // Teammate CAN broadcast ICLEAN_DOCS workspace notification
+    await assertSucceeds(
+      officer1Db.collection("workspaceNotifications").doc("ntf_iclean_doc_1").set({
+        workspaceId: WS_ID,
+        actorUid: OFFICER_UID,
+        actorName: "Officer One",
+        moduleKey: "ICLEAN_DOCS",
+        actionType: "UPLOADED",
+        recordId: "idoc_excel_001",
+        recordTitle: "EXCEL · Monthly PPE Inspection Register",
+        summaryText: "Shared EXCEL file in ICLEAN EHS DOCUMENTS",
+        createdAt: now,
+      })
+    );
+
+    // Unsupported file types (e.g., APK / ZIP / spoofed MIME mismatch) are DENIED
+    await assertFails(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_bad_apk").set({
+        ...validExcelDoc,
+        fileName: "payload.apk",
+        fileType: "APK",
+        fileExtension: "apk",
+        mimeType: "application/vnd.android.package-archive",
+      })
+    );
+    await assertFails(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_bad_mismatch").set({
+        ...validExcelDoc,
+        fileName: "fake.pdf",
+        fileType: "PDF",
+        fileExtension: "pdf",
+        mimeType: "image/png",
+      })
+    );
+
+    // Another logged-in teammate in the SAME workspace CAN list & read docs + chunks
+    await assertSucceeds(
+      officer2Db.collection("icleanEhsDocuments").where("workspaceId", "==", WS_ID).get()
+    );
+    await assertSucceeds(
+      officer2Db.collection("icleanEhsDocumentChunks")
+        .where("workspaceId", "==", WS_ID)
+        .where("documentId", "==", "idoc_excel_001")
+        .get()
+    );
+
+    // Unauthenticated & outside-workspace users CANNOT read or upload
+    await assertFails(anonDb.collection("icleanEhsDocuments").doc("idoc_excel_001").get());
+    await assertFails(outsiderDb.collection("icleanEhsDocuments").doc("idoc_excel_001").get());
+    await assertFails(
+      outsiderDb.collection("icleanEhsDocuments").where("workspaceId", "==", WS_ID).get()
+    );
+    await assertFails(
+      outsiderDb.collection("icleanEhsDocuments").doc("idoc_outsider").set({
+        ...validExcelDoc,
+        userId: OUTSIDER_UID,
+      })
+    );
+
+    // Non-admin teammates (even the uploader) CANNOT delete documents or chunks
+    await assertFails(officer1Db.collection("icleanEhsDocuments").doc("idoc_excel_001").delete());
+    await assertFails(officer2Db.collection("icleanEhsDocuments").doc("idoc_excel_001").delete());
+    await assertFails(
+      officer1Db.collection("icleanEhsDocumentChunks").doc("idoc_excel_001_rev_excel_001_0").delete()
+    );
+
+    // Workspace Admin (SUPERUSER / MANAGER) CAN delete documents and chunks
+    await assertSucceeds(
+      superDb.collection("icleanEhsDocumentChunks").doc("idoc_excel_001_rev_excel_001_0").delete()
+    );
+    await assertSucceeds(
+      superDb.collection("icleanEhsDocuments").doc("idoc_excel_001").delete()
+    );
+  });
+
+  test("UserProfile first-login details: self-only read/write, cross-user denied", async () => {
+    await testEnv.clearFirestore();
+    const now = recentTimestamp();
+    const officer1Db = dbFor(OFFICER_UID, "officer1@site.com");
+    const officer2Db = dbFor(OTHER_OFFICER_UID, "officer2@site.com");
+    const phoneOnlyDb = dbFor("phone_user_uid");
+
+    const profilePayload = {
+      uid: OFFICER_UID,
+      fullName: "Ramesh Kumar",
+      designation: "EHS Engineer",
+      phoneNumber: "+919876543210",
+      department: "Cleanroom Operations",
+      employeeId: "EMP-4021",
+      email: "officer1@site.com",
+      profileCompleted: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // Owner CAN create & read own profile
+    await assertSucceeds(officer1Db.collection("userProfiles").doc(OFFICER_UID).set(profilePayload));
+    await assertSucceeds(officer1Db.collection("userProfiles").doc(OFFICER_UID).get());
+
+    // Phone-authenticated user (no email) CAN create own profile
+    await assertSucceeds(
+      phoneOnlyDb.collection("userProfiles").doc("phone_user_uid").set({
+        ...profilePayload,
+        uid: "phone_user_uid",
+        email: "",
+      })
+    );
+
+    // Another user CANNOT read, list, or overwrite someone else's profile
+    await assertFails(officer2Db.collection("userProfiles").doc(OFFICER_UID).get());
+    await assertFails(officer2Db.collection("userProfiles").get());
+    await assertFails(
+      officer2Db.collection("userProfiles").doc(OFFICER_UID).update({
+        designation: "Tampered",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+  });
+
+  test("Manager access requests enforce 24-hour validity on Super-Admin approval and allow expired resubmission", async () => {
+    await testEnv.clearFirestore();
+    const expiredTime = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    const superDb = dbFor(SUPER_ADMIN_UID, SUPER_ADMIN_EMAIL);
+    const reqDb = dbFor(MANAGER_REQ_UID, "lead@contractor.com");
+
+    // Seed a 25-hour-old PENDING manager request
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore(DATABASE_ID);
+      await db.collection("managerAccessRequests").doc(MANAGER_REQ_UID).set({
+        uid: MANAGER_REQ_UID,
+        email: "lead@contractor.com",
+        phoneNumber: "+919876500000",
+        displayName: "Site Lead",
+        companyName: "Metro Engineering",
+        siteName: "Fab Phase 2",
+        siteLocation: "Hyderabad",
+        reason: "Need site setup",
+        status: "PENDING",
+        reviewedByEmail: "",
+        expiresAt: new Date(expiredTime.getTime() + 24 * 60 * 60 * 1000),
+        createdAt: expiredTime,
+        updatedAt: expiredTime,
+      });
+    });
+
+    // Super-Admin CANNOT approve a PENDING request older than 24 hours
+    await assertFails(
+      superDb.collection("managerAccessRequests").doc(MANAGER_REQ_UID).update({
+        status: "APPROVED",
+        reviewedByEmail: SUPER_ADMIN_EMAIL,
+        updatedAt: recentTimestamp(500),
+      })
+    );
+
+    // Applicant CAN resubmit expired PENDING request with fresh timestamps
+    const freshNow = recentTimestamp(1000);
+    await assertSucceeds(
+      reqDb.collection("managerAccessRequests").doc(MANAGER_REQ_UID).update({
+        displayName: "Site Lead",
+        email: "lead@contractor.com",
+        phoneNumber: "+919876500000",
+        companyName: "Metro Engineering",
+        siteName: "Fab Phase 2",
+        siteLocation: "Hyderabad",
+        reason: "Renewed request",
+        status: "PENDING",
+        reviewedByEmail: "",
+        expiresAt: new Date(freshNow.getTime() + 24 * 60 * 60 * 1000),
+        createdAt: freshNow,
+        updatedAt: freshNow,
+      })
+    );
+
+    // Now within 24 hours, Super-Admin CAN approve
+    await assertSucceeds(
+      superDb.collection("managerAccessRequests").doc(MANAGER_REQ_UID).update({
+        status: "APPROVED",
+        reviewedByEmail: SUPER_ADMIN_EMAIL,
+        updatedAt: recentTimestamp(300),
+      })
+    );
+  });
+
+  test("ICLEAN EHS DOCUMENTS: custom + Category by teammates and Rename by uploader/Admin only", async () => {
+    await testEnv.clearFirestore();
+    await seedWorkspace();
+    const now = recentTimestamp();
+    const superDb = dbFor(SUPER_ADMIN_UID, SUPER_ADMIN_EMAIL);
+    const officer1Db = dbFor(OFFICER_UID, "officer1@site.com");
+    const officer2Db = dbFor(OTHER_OFFICER_UID, "officer2@site.com");
+
+    // Any approved teammate CAN create a custom category
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsCategories").doc("cat_cleanroom_sop").set({
+        workspaceId: WS_ID,
+        userId: OFFICER_UID,
+        createdByName: "Officer One",
+        name: "Cleanroom SOPs",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Another teammate CANNOT rename Officer One's category, while creator & Admin CAN
+    await assertFails(
+      officer2Db.collection("icleanEhsCategories").doc("cat_cleanroom_sop").update({
+        name: "Hijacked Category",
+        updatedAt: recentTimestamp(300),
+      })
+    );
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsCategories").doc("cat_cleanroom_sop").update({
+        name: "Cleanroom Protocols",
+        updatedAt: recentTimestamp(250),
+      })
+    );
+    await assertSucceeds(
+      superDb.collection("icleanEhsCategories").doc("cat_cleanroom_sop").update({
+        name: "Cleanroom Standard Ops",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+
+    // Teammate CAN upload document using the custom category
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_custom_cat").set({
+        workspaceId: WS_ID,
+        userId: OFFICER_UID,
+        uploadedByName: "Officer One",
+        title: "HEPA Filter Checklist",
+        category: "Cleanroom Standard Ops",
+        notes: "",
+        fileName: "hepa_checklist.pdf",
+        fileType: "PDF",
+        fileExtension: "pdf",
+        mimeType: "application/pdf",
+        fileSizeBytes: 24000,
+        chunkCount: 1,
+        fileRevisionId: "rev_hepa_001",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Non-uploader non-admin teammate CANNOT rename document
+    await assertFails(
+      officer2Db.collection("icleanEhsDocuments").doc("idoc_custom_cat").update({
+        title: "Unauthorized Rename",
+        updatedAt: recentTimestamp(150),
+      })
+    );
+
+    // Uploader CAN rename own document
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_custom_cat").update({
+        title: "HEPA Filter Verification Rev 2",
+        updatedAt: recentTimestamp(120),
+      })
+    );
+
+    // Admin CAN also rename any workspace document
+    await assertSucceeds(
+      superDb.collection("icleanEhsDocuments").doc("idoc_custom_cat").update({
+        title: "HEPA Filter Master Rev 3",
+        updatedAt: recentTimestamp(80),
+      })
+    );
+  });
+
+  test("ICLEAN EHS DOCUMENTS: preset + custom tags (max 10) on create & Admin/uploader-only tag updates", async () => {
+    await testEnv.clearFirestore();
+    await seedWorkspace();
+    const now = recentTimestamp();
+    const officer1Db = dbFor(OFFICER_UID, "officer1@site.com");
+    const officer2Db = dbFor(OTHER_OFFICER_UID, "officer2@site.com");
+    const superDb = dbFor(SUPER_ADMIN_UID, SUPER_ADMIN_EMAIL);
+
+    // Teammate CAN upload document with preset + custom tags (<= 10)
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_tagged_001").set({
+        workspaceId: WS_ID,
+        userId: OFFICER_UID,
+        uploadedByName: "Officer One",
+        title: "Crane TPI Lifting Certificate",
+        category: "AUDIT_INSPECTION",
+        notes: "Valid Q4 lifting inspection",
+        tags: ["Lifting", "TPI", "Phase-2", "Bay-4"],
+        fileName: "crane_tpi.pdf",
+        fileType: "PDF",
+        fileExtension: "pdf",
+        mimeType: "application/pdf",
+        fileSizeBytes: 42000,
+        chunkCount: 1,
+        fileRevisionId: "rev_tagged_001",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Teammate CANNOT upload document with more than 10 tags
+    await assertFails(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_too_many_tags").set({
+        workspaceId: WS_ID,
+        userId: OFFICER_UID,
+        uploadedByName: "Officer One",
+        title: "Overtagged Doc",
+        category: "GENERAL_EHS",
+        notes: "",
+        tags: ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11"],
+        fileName: "overtagged.pdf",
+        fileType: "PDF",
+        fileExtension: "pdf",
+        mimeType: "application/pdf",
+        fileSizeBytes: 12000,
+        chunkCount: 1,
+        fileRevisionId: "rev_overtagged_001",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+
+    // Non-uploader non-admin CANNOT edit document tags
+    await assertFails(
+      officer2Db.collection("icleanEhsDocuments").doc("idoc_tagged_001").update({
+        tags: ["Tampered"],
+        updatedAt: recentTimestamp(150),
+      })
+    );
+
+    // Uploader CAN edit tags on own document
+    await assertSucceeds(
+      officer1Db.collection("icleanEhsDocuments").doc("idoc_tagged_001").update({
+        tags: ["Lifting", "TPI", "Phase-2", "Urgent"],
+        updatedAt: recentTimestamp(120),
+      })
+    );
+
+    // Admin CAN also edit tags on any workspace document
+    await assertSucceeds(
+      superDb.collection("icleanEhsDocuments").doc("idoc_tagged_001").update({
+        tags: ["Lifting", "TPI", "Audit"],
+        updatedAt: recentTimestamp(80),
+      })
+    );
+  });
+
+  test("Daily Manpower & Permit Summary writes are restricted strictly to Super Admin while teammates can read", async () => {
+    await testEnv.clearFirestore();
+    await seedWorkspace();
+    const now = recentTimestamp();
+    const officerDb = dbFor(OFFICER_UID, "officer1@site.com");
+    const superDb = dbFor(SUPER_ADMIN_UID, SUPER_ADMIN_EMAIL);
+    const outsiderDb = dbFor(OUTSIDER_UID, "outsider@other.com");
+
+    const permitPayload = {
+      workspaceId: WS_ID,
+      userId: SUPER_ADMIN_UID,
+      submittedByName: "Rajesh Singh",
+      serialNumber: 1,
+      customSerial: "PTW-01",
+      dateIso: "2026-12-12",
+      dayHotWork: 2,
+      dayGeneralCold: 5,
+      dayLifting: 1,
+      dayHeight: 3,
+      dayOtherPermits: 0,
+      totalDayPermits: 13,
+      nightHotWork: 0,
+      nightGeneralCold: 2,
+      nightLifting: 0,
+      nightHeight: 1,
+      nightOtherPermits: 0,
+      totalNightPermits: 4,
+      grandTotal: 17,
+      remarks: "All verified",
+      customCategoriesJson: JSON.stringify({
+        labels: { hotWork: "Hot Work", generalCold: "Cold", lifting: "Lifting", height: "Height", other: "Other" },
+        extras: [{ id: "cat_1", name: "Confined Space", day: 2, night: 1 }],
+      }),
+      createdAt: now,
+      updatedAt: now,
+      lastEditedByUid: "",
+      lastEditedByName: "",
+      lastEditReason: "",
+      editHistoryJson: "[]",
+    };
+
+    // Officer CANNOT create Daily Permit Summary
+    await assertFails(
+      officerDb.collection("dailyPermitLogs").doc(`${WS_ID}_2026-12-12`).set({
+        ...permitPayload,
+        userId: OFFICER_UID,
+      })
+    );
+
+    // Super Admin CAN create Daily Permit Summary with customCategoriesJson
+    await assertSucceeds(
+      superDb.collection("dailyPermitLogs").doc(`${WS_ID}_2026-12-12`).set(permitPayload)
+    );
+
+    // Approved Officer CAN read & list Daily Permit Summary
+    await assertSucceeds(
+      officerDb.collection("dailyPermitLogs").where("workspaceId", "==", WS_ID).get()
+    );
+
+    // Officer CANNOT update or delete Daily Permit Summary
+    await assertFails(
+      officerDb.collection("dailyPermitLogs").doc(`${WS_ID}_2026-12-12`).update({
+        dayHotWork: 99,
+        updatedAt: recentTimestamp(200),
+      })
+    );
+    await assertFails(
+      officerDb.collection("dailyPermitLogs").doc(`${WS_ID}_2026-12-12`).delete()
+    );
+
+    // Outsider CANNOT read
+    await assertFails(
+      outsiderDb.collection("dailyPermitLogs").doc(`${WS_ID}_2026-12-12`).get()
+    );
+
+    // Super Admin CAN delete
+    await assertSucceeds(
+      superDb.collection("dailyPermitLogs").doc(`${WS_ID}_2026-12-12`).delete()
+    );
+  });
+
+  test("TATA QR CODES allow approved teammates full CRUD with URL validation and deny outsiders", async () => {
+    await testEnv.clearFirestore();
+    await seedWorkspace();
+    const now = recentTimestamp();
+    const officer1Db = dbFor(OFFICER_UID, "officer1@site.com");
+    const officer2Db = dbFor(OTHER_OFFICER_UID, "officer2@site.com");
+    const outsiderDb = dbFor(OUTSIDER_UID, "outsider@other.com");
+
+    const qrPayload = {
+      workspaceId: WS_ID,
+      userId: OFFICER_UID,
+      submittedByName: "Officer One",
+      title: "Lifting Tools & Tackles Inspection Register",
+      url: "https://forms.office.com/r/i5ikzxuUsN?origin=QRCode",
+      category: "Inspection",
+      sourceType: "LINK",
+      qrImageBase64: null,
+      sortOrder: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // Approved teammate CAN add TATA QR link
+    await assertSucceeds(
+      officer1Db.collection("tataQrCodes").doc("qr_01").set(qrPayload)
+    );
+
+    // Non-HTTP(S) URL is REJECTED
+    await assertFails(
+      officer1Db.collection("tataQrCodes").doc("qr_bad_url").set({
+        ...qrPayload,
+        url: "javascript:alert(1)",
+      })
+    );
+
+    // Another approved teammate CAN read, edit title/link, and delete
+    await assertSucceeds(
+      officer2Db.collection("tataQrCodes").where("workspaceId", "==", WS_ID).get()
+    );
+    await assertSucceeds(
+      officer2Db.collection("tataQrCodes").doc("qr_01").update({
+        title: "Lifting Tools Inspection (Updated)",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+
+    // Outsider CANNOT read or create
+    await assertFails(outsiderDb.collection("tataQrCodes").doc("qr_01").get());
+    await assertFails(
+      outsiderDb.collection("tataQrCodes").doc("qr_outsider").set({
+        ...qrPayload,
+        userId: OUTSIDER_UID,
+      })
+    );
+
+    // Approved teammate CAN delete
+    await assertSucceeds(officer2Db.collection("tataQrCodes").doc("qr_01").delete());
+  });
+
+  test("Super Admin can remove Declined Manager Workspace requests while non-Super-Admin cannot", async () => {
+    await testEnv.clearFirestore();
+    const now = recentTimestamp();
+    const superDb = dbFor(SUPER_ADMIN_UID, SUPER_ADMIN_EMAIL);
+    const officerDb = dbFor(OFFICER_UID, "officer1@site.com");
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore(DATABASE_ID);
+      await db.collection("managerAccessRequests").doc(MANAGER_REQ_UID).set({
+        uid: MANAGER_REQ_UID,
+        email: "declined@contractor.com",
+        displayName: "Declined User",
+        companyName: "Test Co",
+        siteName: "Site Z",
+        siteLocation: "City",
+        reason: "Test",
+        status: "DECLINED",
+        reviewedByEmail: SUPER_ADMIN_EMAIL,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    // Regular user CANNOT delete another user's manager request
+    await assertFails(officerDb.collection("managerAccessRequests").doc(MANAGER_REQ_UID).delete());
+
+    // Super Admin CAN delete Declined manager request
+    await assertSucceeds(superDb.collection("managerAccessRequests").doc(MANAGER_REQ_UID).delete());
+  });
+
+  test("Workspace pcPortalUrl allows Super Admin HTTPS updates, rejects non-HTTPS URLs, and denies officers", async () => {
+    await testEnv.clearFirestore();
+    await seedWorkspace();
+    const superDb = dbFor(SUPER_ADMIN_UID, SUPER_ADMIN_EMAIL);
+    const officerDb = dbFor(OFFICER_UID, "officer1@site.com");
+
+    // Officer CANNOT set pcPortalUrl
+    await assertFails(
+      officerDb.collection("workspaces").doc(WS_ID).update({
+        pcPortalUrl: "https://example.github.io/sentinel-safe/",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+
+    // Super Admin CANNOT set non-HTTPS or javascript: pcPortalUrl
+    await assertFails(
+      superDb.collection("workspaces").doc(WS_ID).update({
+        pcPortalUrl: "javascript:alert(1)",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+    await assertFails(
+      superDb.collection("workspaces").doc(WS_ID).update({
+        pcPortalUrl: "http://insecure.example.com",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+
+    // Super Admin CAN save valid HTTPS pcPortalUrl and clear it to empty string
+    await assertSucceeds(
+      superDb.collection("workspaces").doc(WS_ID).update({
+        pcPortalUrl: "https://rhsingh411.github.io/sentinel-safe/",
+        updatedAt: recentTimestamp(200),
+      })
+    );
+    await assertSucceeds(
+      superDb.collection("workspaces").doc(WS_ID).update({
+        pcPortalUrl: "",
+        updatedAt: recentTimestamp(100),
+      })
+    );
+  });
 });

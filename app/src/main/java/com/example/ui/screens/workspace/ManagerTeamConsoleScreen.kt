@@ -20,19 +20,28 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,10 +52,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +69,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.data.export.ApkShareHelper
+import com.example.data.workspace.ManagerAccessRequest
 import com.example.data.workspace.ManagerRequestStatus
 import com.example.data.workspace.MemberStatus
 import com.example.data.workspace.WorkspaceContext
@@ -66,6 +82,8 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.SentinelColors
 import com.example.ui.viewmodel.WorkspaceViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun ManagerTeamConsoleScreen(
@@ -85,7 +103,23 @@ fun ManagerTeamConsoleScreen(
 
     var preApproveEmail by remember { mutableStateOf("") }
     var preApproveName by remember { mutableStateOf("") }
-    var preApproveRole by remember { mutableStateOf(WorkspaceRole.OFFICER) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var pendingRemoveRequest by remember { mutableStateOf<ManagerAccessRequest?>(null) }
+    var isSharingApk by remember { mutableStateOf(false) }
+    var apkShareMessage by remember { mutableStateOf<String?>(null) }
+    var pcPortalUrlDraft by remember(workspaceContext.workspace.pcPortalUrl) {
+        mutableStateOf(workspaceContext.workspace.pcPortalUrl)
+    }
+    var pcPortalFeedback by remember { mutableStateOf<String?>(null) }
+    var showPcSetupSheet by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
 
     val workspace = workspaceContext.workspace
 
@@ -144,7 +178,7 @@ fun ManagerTeamConsoleScreen(
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "Share this code with Safety Officers and First Aiders for ${workspace.companyName} — ${workspace.siteName}.",
+                        text = "Share this code with your team for ${workspace.companyName} — ${workspace.siteName}. Teammates enter their own name, designation, mobile, department, and Employee ID on sign-in.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.88f)
                     )
@@ -215,7 +249,7 @@ fun ManagerTeamConsoleScreen(
                                 }
                                 Text(
                                     text = if (workspace.autoApproveInviteJoins) {
-                                        "ON · Anyone entering code ${workspace.inviteCode} gets instant Safety Officer access."
+                                        "ON · Anyone entering code ${workspace.inviteCode} gets instant team access."
                                     } else {
                                         "OFF · New joiners wait in Pending Requests for your approval."
                                     },
@@ -243,7 +277,7 @@ fun ManagerTeamConsoleScreen(
             }
         }
 
-        // Zoho-Style Pre-Approved Email Roster (Managers & Superuser)
+        // Pre-Approved Email Roster (No fixed Safety Officer / First Aider / Manager role chips)
         if (workspaceContext.isManager) {
             item {
                 Card(
@@ -271,7 +305,7 @@ fun ManagerTeamConsoleScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Add a teammate's Google email here for instant zero-wait approval when they sign in.",
+                                    text = "Add a teammate's Google email for instant auto-entry. They will enter their own profile details upon sign-in.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -293,20 +327,10 @@ fun ManagerTeamConsoleScreen(
                             value = preApproveName,
                             onValueChange = { preApproveName = it },
                             label = { Text("Full Name (Optional)") },
-                            placeholder = { Text("e.g., Gopi - EHS Officer") },
+                            placeholder = { Text("e.g., Gopi Kumar") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            WorkspaceRole.assignableTeamRoles.forEach { role ->
-                                FilterChip(
-                                    selected = preApproveRole == role,
-                                    onClick = { preApproveRole = role },
-                                    label = { Text(role.displayLabel) }
-                                )
-                            }
-                        }
 
                         Button(
                             onClick = {
@@ -316,7 +340,7 @@ fun ManagerTeamConsoleScreen(
                                         workspaceId = workspace.id,
                                         email = cleanEmail,
                                         displayName = preApproveName.trim(),
-                                        assignedRole = preApproveRole
+                                        assignedRole = WorkspaceRole.OFFICER
                                     )
                                     preApproveEmail = ""
                                     preApproveName = ""
@@ -349,7 +373,7 @@ fun ManagerTeamConsoleScreen(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "${item.emailKey} · ${item.roleEnum.displayLabel}",
+                                            text = item.emailKey,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -372,23 +396,23 @@ fun ManagerTeamConsoleScreen(
             }
         }
 
-        // Pending Join Requests
+        // Pending Join Requests (with self-entered teammate details & instant approval notification)
         if (workspaceContext.pendingMembers.isNotEmpty()) {
             item {
                 SectionHeader(
                     title = "Pending Join Requests (${workspaceContext.pendingMembers.size})",
-                    subtitle = "Assign a role and approve teammates to grant workspace access."
+                    subtitle = "Approve teammates to grant instant access and notify them immediately."
                 )
             }
             items(workspaceContext.pendingMembers, key = { it.effectiveUid }) { member ->
                 PendingMemberCard(
                     member = member,
                     isBusy = isBusy,
-                    onApprove = { role ->
+                    onApprove = {
                         viewModel.updateMemberRoleOrStatus(
                             workspaceId = workspace.id,
                             targetMember = member,
-                            newRole = role,
+                            newRole = WorkspaceRole.OFFICER,
                             newStatus = MemberStatus.APPROVED
                         )
                     },
@@ -404,11 +428,11 @@ fun ManagerTeamConsoleScreen(
             }
         }
 
-        // Approved Team Roster
+        // Approved Team Roster (displays self-entered Designation, Department, Phone, Employee ID)
         item {
             SectionHeader(
                 title = "Active Site Team (${workspaceContext.approvedMembers.size})",
-                subtitle = "All approved members can view site-wide records; managers govern roles."
+                subtitle = "All approved teammates share live site records, progress, and documents."
             )
         }
         items(workspaceContext.approvedMembers, key = { it.effectiveUid }) { member ->
@@ -416,14 +440,6 @@ fun ManagerTeamConsoleScreen(
                 member = member,
                 canManage = workspaceContext.isManager && member.roleEnum != WorkspaceRole.SUPERUSER,
                 isBusy = isBusy,
-                onChangeRole = { newRole ->
-                    viewModel.updateMemberRoleOrStatus(
-                        workspaceId = workspace.id,
-                        targetMember = member,
-                        newRole = newRole,
-                        newStatus = MemberStatus.APPROVED
-                    )
-                },
                 onRevoke = {
                     viewModel.updateMemberRoleOrStatus(
                         workspaceId = workspace.id,
@@ -435,14 +451,303 @@ fun ManagerTeamConsoleScreen(
             )
         }
 
-        // Super-Admin Governance: Manager Access Requests
+        // Shareable PC Web Portal Link Card (Super Admin configures; all approved teammates can open/copy once saved)
+        if (viewModel.isSuperAdmin || workspace.pcPortalUrl.isNotBlank()) {
+            item {
+                val savedUrl = workspace.pcPortalUrl.trim()
+                val validSavedUrl = savedUrl.startsWith("https://", ignoreCase = true)
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.5.dp, colors.emeraldHeader.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("share_pc_portal_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = colors.emeraldSoft,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Language,
+                                    contentDescription = "PC Web Portal",
+                                    tint = colors.emeraldHeader,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (viewModel.isSuperAdmin) {
+                                        "Super-Admin · Shareable PC Web Portal"
+                                    } else {
+                                        "Sentinel Safe PC Web Portal"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.emeraldHeader
+                                )
+                                Text(
+                                    text = "Open in any PC browser with your same Google login for real-time edit, upload & download.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (viewModel.isSuperAdmin) {
+                            OutlinedButton(
+                                onClick = { showPcSetupSheet = true },
+                                border = BorderStroke(1.dp, colors.emeraldHeader),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("launch_pc_website_setup_button")
+                            ) {
+                                Icon(
+                                    Icons.Filled.CloudUpload,
+                                    contentDescription = "Launch PC Website without GitHub",
+                                    tint = colors.emeraldHeader,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Launch PC Website (No GitHub · Export ZIP)",
+                                    color = colors.emeraldHeader,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            OutlinedTextField(
+                                value = pcPortalUrlDraft,
+                                onValueChange = {
+                                    pcPortalUrlDraft = it
+                                    pcPortalFeedback = null
+                                },
+                                label = { Text("Live PC Portal HTTPS URL") },
+                                placeholder = { Text("https://sentinelsafe-ehs.netlify.app") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pc_portal_url_input")
+                            )
+                            Button(
+                                onClick = {
+                                    pcPortalFeedback = null
+                                    viewModel.updatePcPortalUrl(workspace.id, pcPortalUrlDraft)
+                                },
+                                enabled = !isBusy && pcPortalUrlDraft.trim() != savedUrl,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.emeraldHeader),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("save_pc_portal_url_button")
+                            ) {
+                                Icon(Icons.Filled.Save, contentDescription = "Save PC Portal URL", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save Shareable PC URL")
+                            }
+                        } else if (validSavedUrl) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = colors.mutedSurface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = savedUrl,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.emeraldHeader,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        pcPortalFeedback?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.emeraldHeader,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        if (validSavedUrl) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val ok = com.example.data.qrcodes.TataQrCodeHelper.openLinkInChrome(context, savedUrl)
+                                        if (!ok) {
+                                            pcPortalFeedback = "Could not open browser for this URL."
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.emeraldHeader),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("open_pc_portal_button")
+                                ) {
+                                    Icon(Icons.Filled.OpenInNew, contentDescription = "Open PC Portal", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Open")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("Sentinel Safe PC Portal URL", savedUrl))
+                                        pcPortalFeedback = "PC Portal URL copied to clipboard."
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("copy_pc_portal_button")
+                                ) {
+                                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copy PC URL", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Copy")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(
+                                                Intent.EXTRA_TEXT,
+                                                "Open Sentinel Safe on your PC browser (${workspace.companyName} — ${workspace.siteName}) with your same Google sign-in:\n$savedUrl"
+                                            )
+                                        }
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(share, "Share Sentinel Safe PC Portal"))
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("share_pc_portal_button")
+                                ) {
+                                    Icon(Icons.Filled.Share, contentDescription = "Share PC URL", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Share")
+                                }
+                            }
+                        } else if (viewModel.isSuperAdmin) {
+                            Text(
+                                text = "Tap \"Launch PC Website (No GitHub · Export ZIP)\" above for a 2-minute drag-and-drop setup on Netlify—zero coding required, with a custom .com upgrade option later.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Super-Admin Governance: Whole APK Share (As On Date) + Manager Workspace Requests
         if (viewModel.isSuperAdmin) {
+            item {
+                val todayHuman = remember { ApkShareHelper.todayHumanLabel() }
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.5.dp, colors.emeraldHeader.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("super_admin_apk_share_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = colors.emeraldSoft,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Android,
+                                    contentDescription = "Share Sentinel Safe APK",
+                                    tint = colors.emeraldHeader,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Super-Admin · Share Whole App APK",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.emeraldHeader
+                                )
+                                Text(
+                                    text = "Sentinel Safe v${BuildConfig.VERSION_NAME} · As on $todayHuman",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Share the installed Sentinel Safe APK file directly via WhatsApp, email, or Bluetooth. Visible only to the Super Admin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        apkShareMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.emeraldHeader,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    isSharingApk = true
+                                    apkShareMessage = null
+                                    val result = ApkShareHelper.prepareAndShareApk(context)
+                                    isSharingApk = false
+                                    apkShareMessage = result.fold(
+                                        onSuccess = { name -> "Ready to share $name" },
+                                        onFailure = { err -> err.message ?: "Unable to share APK right now." }
+                                    )
+                                }
+                            },
+                            enabled = !isSharingApk,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.emeraldHeader),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("share_whole_apk_button")
+                        ) {
+                            if (isSharingApk) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Preparing APK...")
+                            } else {
+                                Icon(Icons.Filled.Share, contentDescription = "Share Full APK", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Share Full APK (As on $todayHuman)")
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 HorizontalDivider(color = colors.cardBorder)
                 Spacer(Modifier.height(6.dp))
                 SectionHeader(
                     title = "Super-Admin · Manager Workspace Requests (${managerRequests.size})",
-                    subtitle = "Only ${com.example.data.workspace.WorkspaceAccessPolicy.SUPER_ADMIN_EMAIL} can authorize new site managers."
+                    subtitle = "Pending requests are valid for 24 hours. Approving notifies the requester immediately."
                 )
             }
             if (managerRequests.isEmpty()) {
@@ -466,10 +771,16 @@ fun ManagerTeamConsoleScreen(
                 }
             } else {
                 items(managerRequests, key = { it.effectiveUid }) { req ->
+                    val isExpired = req.isExpiredAt(nowMillis)
+                    val validityLabel = req.remainingValidityLabel(nowMillis)
+
                     Card(
                         shape = MaterialTheme.shapes.medium,
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, colors.cardBorder),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isExpired) colors.openRed.copy(alpha = 0.45f) else colors.cardBorder
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -483,43 +794,104 @@ fun ManagerTeamConsoleScreen(
                             ) {
                                 Text(req.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 StatusPill(
-                                    label = req.statusEnum.displayLabel,
-                                    containerColor = when (req.statusEnum) {
-                                        ManagerRequestStatus.PENDING -> colors.wipAmberSoft
-                                        ManagerRequestStatus.APPROVED -> colors.closedGreenSoft
-                                        ManagerRequestStatus.DECLINED -> colors.openRedSoft
+                                    label = if (isExpired) "Expired (24h)" else req.statusEnum.displayLabel,
+                                    containerColor = when {
+                                        isExpired -> colors.openRedSoft
+                                        req.statusEnum == ManagerRequestStatus.PENDING -> colors.wipAmberSoft
+                                        req.statusEnum == ManagerRequestStatus.APPROVED -> colors.closedGreenSoft
+                                        else -> colors.openRedSoft
                                     },
-                                    contentColor = when (req.statusEnum) {
-                                        ManagerRequestStatus.PENDING -> colors.wipAmber
-                                        ManagerRequestStatus.APPROVED -> colors.closedGreen
-                                        ManagerRequestStatus.DECLINED -> colors.openRed
+                                    contentColor = when {
+                                        isExpired -> colors.openRed
+                                        req.statusEnum == ManagerRequestStatus.PENDING -> colors.wipAmber
+                                        req.statusEnum == ManagerRequestStatus.APPROVED -> colors.closedGreen
+                                        else -> colors.openRed
                                     }
                                 )
                             }
-                            Text(req.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("${req.companyName} · ${req.siteName} (${req.siteLocation})", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            val contactLine = listOf(req.email, req.phoneNumber)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            if (contactLine.isNotBlank()) {
+                                Text(contactLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(
+                                "${req.companyName} · ${req.siteName} (${req.siteLocation})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
                             if (req.reason.isNotBlank()) {
                                 Text("Reason: ${req.reason}", style = MaterialTheme.typography.bodySmall)
                             }
                             if (req.statusEnum == ManagerRequestStatus.PENDING) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = if (isExpired) colors.openRedSoft else colors.emeraldSoft,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isExpired) colors.openRed.copy(alpha = 0.35f) else colors.emeraldHeader.copy(alpha = 0.25f)
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Schedule,
+                                            contentDescription = "24-hour validity",
+                                            tint = if (isExpired) colors.openRed else colors.emeraldHeader,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "24h Validity: $validityLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isExpired) colors.openRed else colors.emeraldHeader
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
                                     Button(
-                                        onClick = { viewModel.reviewManagerAccessRequest(req.effectiveUid, true) },
-                                        enabled = !isBusy,
-                                        colors = ButtonDefaults.buttonColors(containerColor = colors.emeraldHeader)
+                                        onClick = { viewModel.reviewManagerAccessRequest(req, true) },
+                                        enabled = !isBusy && !isExpired,
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.emeraldHeader),
+                                        modifier = Modifier.testTag("approve_manager_req_${req.effectiveUid}")
                                     ) {
                                         Icon(Icons.Filled.Check, contentDescription = "Approve", modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Approve")
+                                        Text(if (isExpired) "Expired" else "Approve & Notify")
                                     }
                                     OutlinedButton(
-                                        onClick = { viewModel.reviewManagerAccessRequest(req.effectiveUid, false) },
+                                        onClick = { viewModel.reviewManagerAccessRequest(req, false) },
                                         enabled = !isBusy
                                     ) {
                                         Icon(Icons.Filled.Close, contentDescription = "Decline", modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Decline")
                                     }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                OutlinedButton(
+                                    onClick = { pendingRemoveRequest = req },
+                                    enabled = !isBusy,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.openRed),
+                                    border = BorderStroke(1.dp, colors.openRed.copy(alpha = 0.45f)),
+                                    modifier = Modifier.testTag("remove_manager_request_${req.effectiveUid}")
+                                ) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Remove request", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Remove")
                                 }
                             }
                         }
@@ -530,17 +902,56 @@ fun ManagerTeamConsoleScreen(
 
         item { Spacer(Modifier.height(24.dp)) }
     }
+
+    pendingRemoveRequest?.let { req ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveRequest = null },
+            title = { Text("Remove Manager Request?") },
+            text = {
+                Text("Permanently remove the Manager Workspace request from ${req.displayName} (${req.companyName})?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteManagerAccessRequest(req)
+                        pendingRemoveRequest = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.openRed),
+                    modifier = Modifier.testTag("confirm_remove_manager_request_button")
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveRequest = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showPcSetupSheet && viewModel.isSuperAdmin) {
+        PcPortalSetupSheet(
+            currentUrl = workspace.pcPortalUrl,
+            isBusy = isBusy,
+            onSaveUrl = { newUrl ->
+                pcPortalUrlDraft = newUrl
+                pcPortalFeedback = null
+                viewModel.updatePcPortalUrl(workspace.id, newUrl)
+            },
+            onDismiss = { showPcSetupSheet = false }
+        )
+    }
 }
 
 @Composable
 private fun PendingMemberCard(
     member: WorkspaceMember,
     isBusy: Boolean,
-    onApprove: (WorkspaceRole) -> Unit,
+    onApprove: () -> Unit,
     onDecline: () -> Unit
 ) {
     val colors = SentinelColors.current
-    var chosenRole by remember { mutableStateOf(WorkspaceRole.OFFICER) }
 
     Card(
         shape = MaterialTheme.shapes.medium,
@@ -554,27 +965,26 @@ private fun PendingMemberCard(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(member.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Text(member.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val contact = listOf(member.email, member.phoneNumber).filter { it.isNotBlank() }.joinToString(" · ")
+                    if (contact.isNotBlank()) {
+                        Text(contact, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 StatusPill("Pending", colors.wipAmberSoft, colors.wipAmber)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                WorkspaceRole.assignableTeamRoles.forEach { role ->
-                    FilterChip(
-                        selected = chosenRole == role,
-                        onClick = { chosenRole = role },
-                        label = { Text(role.displayLabel) }
-                    )
-                }
-            }
+            MemberProfileDetailsStrip(member)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
-                    onClick = { onApprove(chosenRole) },
+                    onClick = onApprove,
                     enabled = !isBusy,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.emeraldHeader),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("approve_pending_member_${member.effectiveUid}")
                 ) {
-                    Text("Approve as ${chosenRole.displayLabel}")
+                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Approve & Notify")
                 }
                 OutlinedButton(onClick = onDecline, enabled = !isBusy) {
                     Text("Decline")
@@ -589,7 +999,6 @@ private fun ApprovedMemberCard(
     member: WorkspaceMember,
     canManage: Boolean,
     isBusy: Boolean,
-    onChangeRole: (WorkspaceRole) -> Unit,
     onRevoke: () -> Unit
 ) {
     val colors = SentinelColors.current
@@ -605,34 +1014,57 @@ private fun ApprovedMemberCard(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(member.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Text(member.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val contact = listOf(member.email, member.phoneNumber).filter { it.isNotBlank() }.joinToString(" · ")
+                    if (contact.isNotBlank()) {
+                        Text(contact, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 StatusPill(
-                    label = member.roleEnum.displayLabel,
+                    label = member.displayTitle,
                     containerColor = if (member.roleEnum.isManager) colors.emeraldSoft else colors.infoBlueSoft,
                     contentColor = if (member.roleEnum.isManager) colors.emeraldHeader else colors.infoBlue
                 )
-            }
-            if (canManage) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        WorkspaceRole.assignableTeamRoles.forEach { role ->
-                            FilterChip(
-                                selected = member.roleEnum == role,
-                                onClick = { if (!isBusy && member.roleEnum != role) onChangeRole(role) },
-                                label = { Text(role.displayLabel) }
-                            )
-                        }
-                    }
+                if (canManage) {
                     IconButton(onClick = onRevoke, enabled = !isBusy) {
                         Icon(Icons.Filled.Close, contentDescription = "Revoke access", tint = colors.openRed)
                     }
                 }
             }
+            MemberProfileDetailsStrip(member)
+        }
+    }
+}
+
+@Composable
+private fun MemberProfileDetailsStrip(member: WorkspaceMember) {
+    val details = buildList {
+        if (member.designation.isNotBlank()) add(member.designation)
+        if (member.department.isNotBlank()) add(member.department)
+        if (member.employeeId.isNotBlank()) add("ID: ${member.employeeId}")
+    }
+    if (details.isEmpty() && member.phoneNumber.isBlank()) return
+    val colors = SentinelColors.current
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = colors.mutedSurface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (details.isNotEmpty()) Icons.Filled.Badge else Icons.Filled.Phone,
+                contentDescription = null,
+                tint = colors.emeraldHeader,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = if (details.isNotEmpty()) details.joinToString(" · ") else member.phoneNumber,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

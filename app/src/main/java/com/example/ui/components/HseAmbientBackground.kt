@@ -21,14 +21,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.SentinelColors
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
  * Zero-jank, cached HSE blueprint & safety-radar ambient backdrop.
- * Pre-computes architectural safety grid lines, emerald radar rings, and geometric shield accents
- * inside drawWithCache so Login & Biometric Lock screens render at 0% idle CPU.
+ * Dynamically adapts to the active EhsThemePreset so every launch greets the user with fresh EHS colors.
  */
 @Composable
 fun HseAmbientBackground(
@@ -36,15 +36,29 @@ fun HseAmbientBackground(
     darkVariant: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val bgBrush = remember(darkVariant) {
+    val colors = SentinelColors.current
+    val bgBrush = remember(
+        darkVariant,
+        colors.ambientTop,
+        colors.ambientMid,
+        colors.ambientBottom,
+        colors.darkAmbientTop,
+        colors.darkAmbientMid,
+        colors.darkAmbientBottom
+    ) {
         Brush.verticalGradient(
             if (darkVariant) {
-                listOf(Color(0xFF062E22), Color(0xFF0B4A35), Color(0xFF07241B))
+                listOf(colors.darkAmbientTop, colors.darkAmbientMid, colors.darkAmbientBottom)
             } else {
-                listOf(Color(0xFFEAF7F1), Color(0xFFF6FBF8), Color(0xFFE6F3EE))
+                listOf(colors.ambientTop, colors.ambientMid, colors.ambientBottom)
             }
         )
     }
+
+    val themePrimary = colors.emeraldHeader
+    val themeAccent = colors.emeraldAccent
+    val themeSecondary = colors.safetyOrange
+    val darkGlow = colors.darkGlowAccent
 
     Box(
         modifier = modifier
@@ -56,28 +70,28 @@ fun HseAmbientBackground(
                 val gridStep = 44.dp.toPx()
                 val gridStroke = 1.dp.toPx()
                 val gridColor = if (darkVariant) {
-                    Color(0xFF34D399).copy(alpha = 0.08f)
+                    darkGlow.copy(alpha = 0.08f)
                 } else {
-                    Color(0xFF0B5D41).copy(alpha = 0.06f)
+                    themePrimary.copy(alpha = 0.06f)
                 }
                 val radarCenter = Offset(w * 0.5f, h * 0.24f)
                 val maxRadius = minOf(w, h) * 0.52f
-                val ringBaseColor = if (darkVariant) Color(0xFF34D399) else Color(0xFF0B6E4F)
+                val ringBaseColor = if (darkVariant) darkGlow else themeAccent
                 val ringStroke = Stroke(width = 2.dp.toPx())
 
-                val amberColor = Color(0xFFEA580C).copy(alpha = if (darkVariant) 0.16f else 0.09f)
-                val amberCenter = Offset(w * 0.88f, h * 0.82f)
-                val amberRadius = (w * 0.42f).coerceAtLeast(1f)
-                val amberBrush = Brush.radialGradient(
-                    colors = listOf(amberColor, Color.Transparent),
-                    center = amberCenter,
-                    radius = amberRadius
+                val secondaryGlow = themeSecondary.copy(alpha = if (darkVariant) 0.16f else 0.09f)
+                val secondaryCenter = Offset(w * 0.88f, h * 0.82f)
+                val secondaryRadius = (w * 0.42f).coerceAtLeast(1f)
+                val secondaryBrush = Brush.radialGradient(
+                    colors = listOf(secondaryGlow, Color.Transparent),
+                    center = secondaryCenter,
+                    radius = secondaryRadius
                 )
 
                 val chevronColor = if (darkVariant) {
-                    Color(0xFF6EE7B7).copy(alpha = 0.15f)
+                    darkGlow.copy(alpha = 0.16f)
                 } else {
-                    Color(0xFF0B5D41).copy(alpha = 0.09f)
+                    themePrimary.copy(alpha = 0.09f)
                 }
                 val chevronBaseX = w * 0.14f
                 val chevronBaseY = h * 0.78f
@@ -127,7 +141,7 @@ fun HseAmbientBackground(
                             style = ringStroke
                         )
                     }
-                    drawCircle(brush = amberBrush, radius = amberRadius, center = amberCenter)
+                    drawCircle(brush = secondaryBrush, radius = secondaryRadius, center = secondaryCenter)
                     drawPath(path = chevronPath, color = chevronColor, style = chevronStroke)
                     drawPath(path = hexPath, color = chevronColor, style = hexStroke)
                 }
@@ -139,19 +153,22 @@ fun HseAmbientBackground(
 
 /**
  * Universal brand emblem for Sentinel Safe: precision vector safety shield
- * with industrial hard-hat silhouette and emerald/amber compliance checkmark.
- * Contains zero tenant/company-specific details so it is 100% universal pre-login.
+ * with industrial hard-hat silhouette and compliance checkmark, tinted by the active EHS theme.
  */
 @Composable
 fun SentinelBrandEmblem(
     size: Dp = 84.dp,
     modifier: Modifier = Modifier
 ) {
+    val colors = SentinelColors.current
+    val shieldLight = colors.emeraldAccent
+    val shieldDark = colors.emeraldHeader
+    val shieldRim = colors.darkGlowAccent
+
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
 
-        // Outer shield silhouette
         val shieldPath = Path().apply {
             moveTo(w * 0.50f, h * 0.04f)
             lineTo(w * 0.88f, h * 0.17f)
@@ -165,7 +182,7 @@ fun SentinelBrandEmblem(
         drawPath(
             path = shieldPath,
             brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF0A6847), Color(0xFF064E3B)),
+                colors = listOf(shieldLight, shieldDark),
                 start = Offset(0f, 0f),
                 end = Offset(w, h)
             )
@@ -173,11 +190,10 @@ fun SentinelBrandEmblem(
 
         drawPath(
             path = shieldPath,
-            color = Color(0xFFA7F3D0).copy(alpha = 0.65f),
+            color = shieldRim.copy(alpha = 0.65f),
             style = Stroke(width = w * 0.03f, join = StrokeJoin.Round)
         )
 
-        // Inner safety hard-hat dome
         val hatPath = Path().apply {
             moveTo(w * 0.28f, h * 0.47f)
             cubicTo(w * 0.28f, h * 0.28f, w * 0.72f, h * 0.28f, w * 0.72f, h * 0.47f)
@@ -185,7 +201,6 @@ fun SentinelBrandEmblem(
         }
         drawPath(path = hatPath, color = Color(0xFFF97316))
 
-        // Hard-hat central ridge
         drawRoundRect(
             color = Color(0xFFFFEDD5),
             topLeft = Offset(w * 0.46f, h * 0.29f),
@@ -193,7 +208,6 @@ fun SentinelBrandEmblem(
             cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
         )
 
-        // Hard-hat brim
         drawRoundRect(
             color = Color(0xFFFB923C),
             topLeft = Offset(w * 0.23f, h * 0.46f),
@@ -201,7 +215,6 @@ fun SentinelBrandEmblem(
             cornerRadius = CornerRadius(w * 0.035f, w * 0.035f)
         )
 
-        // Precision zero-harm checkmark below brim
         val checkPath = Path().apply {
             moveTo(w * 0.34f, h * 0.66f)
             lineTo(w * 0.46f, h * 0.77f)

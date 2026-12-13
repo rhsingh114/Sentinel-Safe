@@ -95,7 +95,7 @@ fun BiometricLockScreen(
 
             CompactMascotWelcomePill(
                 title = "Welcome back, ${userName.substringBefore(" ").ifBlank { "Safety Lead" }}!",
-                subtitle = "Verify your fingerprint to resume live iCLEAN EHS operations.",
+                subtitle = "Verify your fingerprint to resume live Sentinel Safe operations.",
                 darkVariant = true
             )
 

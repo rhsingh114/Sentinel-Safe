@@ -23,8 +23,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.Button
@@ -55,7 +55,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.media.PhotoProcessor
-import com.example.data.notifications.ShiftReminderManager
 import com.example.data.workspace.WorkspaceContext
 import com.example.ui.components.CompanyLogoBadge
 import com.example.ui.components.SectionHeader
@@ -63,6 +62,8 @@ import com.example.ui.components.UserAvatar
 import com.example.ui.security.BiometricLockManager
 import com.example.ui.shortcuts.LauncherShortcutManager
 import com.example.ui.shortcuts.SentinelShortcutPreset
+import com.example.ui.screens.notifications.EhsShiftAlarmsCard
+import com.example.ui.theme.EhsThemeStudioCard
 import com.example.ui.theme.SentinelColors
 import com.example.ui.updates.AppUpdateViewModel
 import com.example.ui.updates.SiteProfileAppUpdateCard
@@ -101,9 +102,6 @@ fun SiteProfileScreen(
     var biometricEnabled by remember(uid) { mutableStateOf(BiometricLockManager.isLockEnabled(context, uid)) }
     var biometricNotice by remember { mutableStateOf<String?>(null) }
 
-    var remindersEnabled by remember { mutableStateOf(ShiftReminderManager.isEnabled(context)) }
-    var shiftHoursOnly by remember { mutableStateOf(ShiftReminderManager.isShiftHoursOnly(context)) }
-    var reminderNotice by remember { mutableStateOf<String?>(null) }
     var shortcutNotice by remember { mutableStateOf<String?>(null) }
 
     var pendingAvatarCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -119,6 +117,24 @@ fun SiteProfileScreen(
             newLogoUri = uri
             removeLogo = false
         }
+    }
+
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val member = workspaceContext.currentMember
+    var profileFullName by remember(userProfile?.fullName, member.displayName) {
+        mutableStateOf(userProfile?.fullName?.ifBlank { member.displayName } ?: member.displayName)
+    }
+    var profileDesignation by remember(userProfile?.designation, member.designation) {
+        mutableStateOf(userProfile?.designation?.ifBlank { member.designation } ?: member.designation)
+    }
+    var profilePhone by remember(userProfile?.phoneNumber, member.phoneNumber) {
+        mutableStateOf(userProfile?.phoneNumber?.ifBlank { member.phoneNumber } ?: member.phoneNumber)
+    }
+    var profileDepartment by remember(userProfile?.department, member.department) {
+        mutableStateOf(userProfile?.department?.ifBlank { member.department } ?: member.department)
+    }
+    var profileEmployeeId by remember(userProfile?.employeeId, member.employeeId) {
+        mutableStateOf(userProfile?.employeeId?.ifBlank { member.employeeId } ?: member.employeeId)
     }
 
     Column(
@@ -140,7 +156,7 @@ fun SiteProfileScreen(
             }
         }
 
-        // My Profile Photo Section
+        // My Profile Photo & Details Section
         Card(
             shape = MaterialTheme.shapes.large,
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -148,7 +164,7 @@ fun SiteProfileScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionHeader("My Field Profile", "Visible to your site team on records and live alerts.")
+                SectionHeader("My Field Profile", "Visible to your site team on records, progress graphs, and live alerts.")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     UserAvatar(
                         displayName = workspaceContext.currentMember.displayName,
@@ -158,8 +174,19 @@ fun SiteProfileScreen(
                     Spacer(Modifier.width(14.dp))
                     Column {
                         Text(workspaceContext.currentMember.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(workspaceContext.currentMember.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Role: ${workspaceContext.currentRole.displayLabel}", style = MaterialTheme.typography.labelMedium, color = colors.emeraldHeader)
+                        val contactLine = listOf(
+                            workspaceContext.currentMember.email,
+                            workspaceContext.currentMember.phoneNumber
+                        ).filter { it.isNotBlank() }.joinToString(" · ")
+                        if (contactLine.isNotBlank()) {
+                            Text(contactLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            text = workspaceContext.currentMember.displayTitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.emeraldHeader,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -190,6 +217,103 @@ fun SiteProfileScreen(
                 }
             }
         }
+
+        // Editable Teammate Details (Full Name, Designation, Mobile, Department/Company, Employee ID)
+        Card(
+            shape = MaterialTheme.shapes.large,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, colors.cardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = colors.emeraldSoft,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Badge,
+                            contentDescription = "Teammate Details",
+                            tint = colors.emeraldHeader,
+                            modifier = Modifier.padding(9.dp)
+                        )
+                    }
+                    Column {
+                        Text("My Teammate Details", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Stored securely in your profile and synced to your site roster.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = profileFullName,
+                    onValueChange = { profileFullName = it.take(150) },
+                    label = { Text("Full Name *") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("profile_edit_name")
+                )
+                OutlinedTextField(
+                    value = profileDesignation,
+                    onValueChange = { profileDesignation = it.take(120) },
+                    label = { Text("Designation / Role Title *") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("profile_edit_designation")
+                )
+                OutlinedTextField(
+                    value = profilePhone,
+                    onValueChange = { profilePhone = it.take(30) },
+                    label = { Text("Mobile Number *") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("profile_edit_phone")
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = profileDepartment,
+                        onValueChange = { profileDepartment = it.take(120) },
+                        label = { Text("Dept / Company *") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("profile_edit_department")
+                    )
+                    OutlinedTextField(
+                        value = profileEmployeeId,
+                        onValueChange = { profileEmployeeId = it.take(60) },
+                        label = { Text("Employee ID") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.85f).testTag("profile_edit_emp_id")
+                    )
+                }
+                Button(
+                    onClick = {
+                        viewModel.saveOwnProfileDetails(
+                            fullName = profileFullName,
+                            designation = profileDesignation,
+                            phoneNumber = profilePhone,
+                            department = profileDepartment,
+                            employeeId = profileEmployeeId,
+                            activeWorkspaceId = ws.id
+                        )
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.emeraldHeader),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("save_teammate_details_button")
+                ) {
+                    Text("Save Teammate Details", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Dynamic EHS Color Themes (Auto-Rotate Every Launch + Manual Picker)
+        EhsThemeStudioCard()
+
+        // Custom Daily EHS Shift Alarms & Overdue Safety Alerts
+        EhsShiftAlarmsCard()
 
         // App Security — Optional Fingerprint / Biometric Lock
         Card(
@@ -271,127 +395,6 @@ fun SiteProfileScreen(
                     )
                 }
                 biometricNotice?.takeIf { it.isNotBlank() }?.let { notice ->
-                    Text(
-                        text = notice,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.emeraldHeader,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-
-        // Every-3-Hours EHS Shift Reminder Notifications
-        Card(
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, colors.cardBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f).padding(end = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = colors.emeraldSoft,
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.NotificationsActive,
-                                contentDescription = "3-Hour Shift Reminders",
-                                tint = colors.emeraldHeader,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "3-Hour EHS Shift Reminders",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Reminds you every 3 hours to log Observations, Good Practices & Work Permits.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = remindersEnabled,
-                        onCheckedChange = { enabled ->
-                            remindersEnabled = enabled
-                            ShiftReminderManager.setEnabled(context, enabled)
-                            reminderNotice = if (enabled) {
-                                "3-hour EHS shift reminders active."
-                            } else {
-                                "3-hour EHS shift reminders paused."
-                            }
-                        },
-                        modifier = Modifier.testTag("shift_reminders_toggle")
-                    )
-                }
-
-                if (remindersEnabled) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = "Active Shift Hours Only (8 AM – 8 PM)",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Silences reminder notifications overnight.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = shiftHoursOnly,
-                            onCheckedChange = { onlyShift ->
-                                shiftHoursOnly = onlyShift
-                                ShiftReminderManager.setShiftHoursOnly(context, onlyShift)
-                                reminderNotice = if (onlyShift) {
-                                    "Reminders restricted to 8 AM – 8 PM."
-                                } else {
-                                    "Reminders active 24/7 every 3 hours."
-                                }
-                            },
-                            modifier = Modifier.testTag("shift_hours_only_toggle")
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        val sent = ShiftReminderManager.postNextShiftReminder(context)
-                        reminderNotice = if (sent) {
-                            "Test shift reminder sent to your notification shade!"
-                        } else {
-                            "Enable notifications for Sentinel Safe in Android settings to receive reminders."
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("send_test_reminder_button")
-                ) {
-                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Send Test Reminder Now", fontWeight = FontWeight.SemiBold)
-                }
-
-                reminderNotice?.takeIf { it.isNotBlank() }?.let { notice ->
                     Text(
                         text = notice,
                         style = MaterialTheme.typography.bodySmall,

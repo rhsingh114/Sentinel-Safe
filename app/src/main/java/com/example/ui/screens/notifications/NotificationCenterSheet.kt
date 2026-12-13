@@ -10,25 +10,36 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessAlarm
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.notifications.EhsAlarmController
 import com.example.data.notifications.WorkspaceNotification
 import com.example.data.workspace.WorkspaceContext
 import com.example.ui.components.EmptyModuleState
@@ -53,6 +64,8 @@ fun NotificationCenterSheet(
     val memberMap = remember(workspaceContext.teamMembers) {
         workspaceContext.teamMembers.associateBy { it.effectiveUid }
     }
+    val alarmSettings by EhsAlarmController.state.collectAsStateWithLifecycle()
+    var showAlarmsTab by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -69,20 +82,22 @@ fun NotificationCenterSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Site Activity & Alerts",
+                        text = "Site Activity & Alarms",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "${workspaceContext.workspace.companyName} · ${workspaceContext.workspace.siteName}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (notifications.isNotEmpty()) {
+                if (!showAlarmsTab && notifications.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = onMarkAllRead) {
                             Text("Mark read")
                         }
@@ -94,10 +109,61 @@ fun NotificationCenterSheet(
             }
 
             Spacer(Modifier.height(10.dp))
+
+            // Quick switcher between Live Activity Feed & Custom Shift Alarms
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !showAlarmsTab,
+                    onClick = { showAlarmsTab = false },
+                    label = { Text("Live Feed (${notifications.size})", fontWeight = FontWeight.SemiBold) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.emeraldSoft,
+                        selectedLabelColor = colors.emeraldHeader
+                    ),
+                    modifier = Modifier.testTag("notif_tab_feed")
+                )
+                FilterChip(
+                    selected = showAlarmsTab,
+                    onClick = { showAlarmsTab = true },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.AccessAlarm,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (alarmSettings.masterEnabled) "Shift Alarms (ON)" else "Shift Alarms",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.safetyOrangeSoft,
+                        selectedLabelColor = colors.safetyOrange
+                    ),
+                    modifier = Modifier.testTag("notif_tab_alarms")
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
             HorizontalDivider(color = colors.cardBorder)
             Spacer(Modifier.height(10.dp))
 
-            if (notifications.isEmpty()) {
+            if (showAlarmsTab) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 480.dp)
+                ) {
+                    item(key = "shift_alarms_panel") {
+                        EhsShiftAlarmsCard()
+                    }
+                }
+            } else if (notifications.isEmpty()) {
                 EmptyModuleState(
                     icon = Icons.Filled.NotificationsNone,
                     title = "No recent site activity",

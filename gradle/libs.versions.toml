@@ -43,6 +43,8 @@ googleid = "1.1.1"
 biometric = "1.1.0"
 workRuntimeKtx = "2.10.0"
 playAppUpdate = "2.1.0"
+zxingCore = "3.5.3"
+playServicesCodeScanner = "16.1.0"
 
 
 [libraries]
@@ -101,6 +103,8 @@ androidx-biometric = { group = "androidx.biometric", name = "biometric", version
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtx" }
 play-app-update = { group = "com.google.android.play", name = "app-update", version.ref = "playAppUpdate" }
 play-app-update-ktx = { group = "com.google.android.play", name = "app-update-ktx", version.ref = "playAppUpdate" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
+play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "playServicesCodeScanner" }
 
 
 [plugins]

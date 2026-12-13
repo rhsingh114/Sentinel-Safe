@@ -1,0 +1,15 @@
+# Sentinel Safe — Netlify Drop Root Routing & Security Allowlist
+# Serves the real-time PC Web Portal directly at "/" even if the full AI Studio
+# project ZIP is dropped onto Netlify, while force-blocking (404!) all Android
+# project, config, Gradle, rules, and keystore files from public HTTP access.
+
+/                       /web-portal/index.html           200!
+/index.html             /web-portal/index.html           200!
+/styles.css             /web-portal/styles.css           200!
+/firebase-config.js     /web-portal/firebase-config.js   200!
+/404.html               /web-portal/404.html             200!
+/js/*                   /web-portal/js/:splat            200!
+/web-portal             /web-portal/index.html           200!
+/web-portal/            /web-portal/index.html           200!
+/web-portal/*           /web-portal/:splat               200
+/*                      /web-portal/404.html             404!

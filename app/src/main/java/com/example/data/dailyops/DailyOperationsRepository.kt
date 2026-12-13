@@ -199,14 +199,19 @@ class DailyOperationsRepository(context: Context) {
         nightHeight: Int,
         nightOtherPermits: Int,
         remarks: String,
+        customCategoriesJson: String = "",
         auditReason: String = ""
     ): Result<Unit> {
         val docId = DailyPermitCalculator.deterministicDocId(workspaceId, dateIso)
         return try {
             val existingSnap = permitCol.document(docId).get().await()
+            val cleanCustomJson = customCategoriesJson.trim().take(30_000)
+            val customConfig = DailyPermitCustomSerializer.decode(cleanCustomJson)
             val (dayTotal, nightTotal, grandTotal) = DailyPermitCalculator.computeTotals(
                 dayHotWork, dayGeneralCold, dayLifting, dayHeight, dayOtherPermits,
-                nightHotWork, nightGeneralCold, nightLifting, nightHeight, nightOtherPermits
+                nightHotWork, nightGeneralCold, nightLifting, nightHeight, nightOtherPermits,
+                extraDay = customConfig.extraDayTotal,
+                extraNight = customConfig.extraNightTotal
             )
             if (!existingSnap.exists()) {
                 val payload = hashMapOf<String, Any>(
@@ -230,6 +235,7 @@ class DailyOperationsRepository(context: Context) {
                     "totalNightPermits" to nightTotal,
                     "grandTotal" to grandTotal,
                     "remarks" to remarks.trim().take(1000),
+                    "customCategoriesJson" to cleanCustomJson,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "lastEditedByUid" to "",
@@ -279,6 +285,7 @@ class DailyOperationsRepository(context: Context) {
                     "totalNightPermits" to nightTotal,
                     "grandTotal" to grandTotal,
                     "remarks" to remarks.trim().take(1000),
+                    "customCategoriesJson" to cleanCustomJson,
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "lastEditedByUid" to actorUid,
                     "lastEditedByName" to actorName.take(150),
@@ -379,6 +386,7 @@ class DailyOperationsRepository(context: Context) {
                 totalNightPermits = (doc.getLong("totalNightPermits") ?: 0L).toInt(),
                 grandTotal = (doc.getLong("grandTotal") ?: 0L).toInt(),
                 remarks = doc.getString("remarks").orEmpty(),
+                customCategoriesJson = doc.getString("customCategoriesJson").orEmpty(),
                 createdAtMillis = createdMs,
                 updatedAtMillis = updatedMs,
                 lastEditedByUid = doc.getString("lastEditedByUid").orEmpty(),

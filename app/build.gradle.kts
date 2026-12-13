@@ -70,6 +70,36 @@ android {
   }
 }
 
+abstract class SyncPcWebPortalAssetsTask : DefaultTask() {
+  @get:InputDirectory
+  @get:PathSensitive(PathSensitivity.RELATIVE)
+  abstract val sourceDir: DirectoryProperty
+
+  @get:OutputDirectory
+  abstract val outputDir: DirectoryProperty
+
+  @TaskAction
+  fun syncFiles() {
+    val target = outputDir.get().dir("web-portal").asFile
+    target.deleteRecursively()
+    sourceDir.get().asFile.copyRecursively(target, overwrite = true)
+  }
+}
+
+androidComponents {
+  onVariants { variant ->
+    val taskProvider = tasks.register<SyncPcWebPortalAssetsTask>(
+      "sync${variant.name.replaceFirstChar { it.uppercaseChar() }}PcWebPortalAssets"
+    ) {
+      sourceDir.set(rootProject.layout.projectDirectory.dir("web-portal"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(
+      taskProvider,
+      SyncPcWebPortalAssetsTask::outputDir
+    )
+  }
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
@@ -117,6 +147,8 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.play.app.update)
   implementation(libs.play.app.update.ktx)
+  implementation(libs.zxing.core)
+  implementation(libs.play.services.code.scanner)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)

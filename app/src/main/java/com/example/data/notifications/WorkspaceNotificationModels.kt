@@ -23,6 +23,7 @@ enum class NotificationModuleKey(val storageValue: String, val displayLabel: Str
     SAFETY_LIBRARY("SAFETY_LIBRARY", "Safety Library"),
     ORG_CHART("ORG_CHART", "Org Chart"),
     SITE_REFERENCE("SITE_REFERENCE", "HIRA / JSA / WMS"),
+    ICLEAN_DOCS("ICLEAN_DOCS", "ICLEAN EHS DOCUMENTS"),
     WORKSPACE("WORKSPACE", "Team & Site");
 
     companion object {

@@ -16,4 +16,20 @@
     <string name="apk_signature_collapse_cd">Hide build signing certificate details</string>
     <string name="apk_signature_copied_confirmation">Signing SHA-1 copied to clipboard.</string>
     <string name="apk_signature_alignment_tip">To upgrade without "App not installed", the incoming APK\'s Signing SHA-1 on GitHub Releases must match this SHA-1. If switching keys, first uninstall via Settings → Apps → Sentinel Safe → Uninstall for all users.</string>
+    <string name="auth_shield_cd">Sentinel Safe Shield</string>
+    <string name="auth_tagline_badge">INDUSTRIAL EHS MANAGEMENT</string>
+    <string name="auth_subtitle_universal">Zero-Harm Site Safety &amp; Team Operations</string>
+    <string name="auth_continue_with_google">Continue with Google</string>
+    <string name="auth_signing_in">Signing in…</string>
+    <string name="auth_google_footer_hint">Sign in with your Google account to access your site workspace.</string>
+    <string name="ehs_contacts_title">EHS Team Contacts</string>
+    <string name="ehs_contacts_subtitle">Synced site team directory with WhatsApp, Call &amp; Phonebook Save</string>
+    <string name="ehs_theme_studio_title">EHS Color Themes</string>
+    <string name="ehs_shift_alarms_title">EHS Shift Alarms &amp; Alerts</string>
+    <string name="iclean_docs_title">ICLEAN EHS DOCUMENTS</string>
+    <string name="iclean_docs_subtitle">Live Team Document Hub · PDF, Excel, Images &amp; DOCX</string>
+    <string name="iclean_docs_share_cta">Share Document</string>
+    <string name="iclean_docs_sidebar_badge">TEAM</string>
+    <string name="daily_ppe_check_chip">Daily PPE Check</string>
+    <string name="daily_ppe_ready_chip">PPE Ready ✓</string>
 </resources>

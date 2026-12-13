@@ -1,6 +1,8 @@
 package com.example.ui.auth
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -34,6 +36,12 @@ sealed interface AuthUiState {
     data class SignedIn(val user: FirebaseUser) : AuthUiState
 }
 
+tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 class AuthManager(private val appContext: Context) {
 
     private val auth: FirebaseAuth = Firebase.auth
@@ -55,6 +63,7 @@ class AuthManager(private val appContext: Context) {
     suspend fun attemptSilentSignIn(activityContext: Context): Boolean {
         if (auth.currentUser != null) return true
         val webClientId = resolveWebClientId() ?: return false
+        val activity = activityContext.findActivity() ?: return false
         return try {
             val rawNonce = UUID.randomUUID().toString()
             val hashedNonce = sha256Hex(rawNonce)
@@ -67,7 +76,7 @@ class AuthManager(private val appContext: Context) {
             val request = GetCredentialRequest.Builder()
                 .addCredentialOption(googleIdOption)
                 .build()
-            val result = credentialManager.getCredential(activityContext, request)
+            val result = credentialManager.getCredential(activity, request)
             val credential = result.credential
             if (credential is CustomCredential &&
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -100,6 +109,10 @@ class AuthManager(private val appContext: Context) {
             ?: return Result.failure(
                 IllegalStateException("Google Sign-In is not configured. Missing default_web_client_id.")
             )
+        val activity = activityContext.findActivity()
+            ?: return Result.failure(
+                IllegalStateException("Unable to launch Google Sign-In from the current screen.")
+            )
         return try {
             val rawNonce = UUID.randomUUID().toString()
             val hashedNonce = sha256Hex(rawNonce)
@@ -109,7 +122,7 @@ class AuthManager(private val appContext: Context) {
             val request = GetCredentialRequest.Builder()
                 .addCredentialOption(signInOption)
                 .build()
-            val result = credentialManager.getCredential(activityContext, request)
+            val result = credentialManager.getCredential(activity, request)
             val credential = result.credential
             if (credential is CustomCredential &&
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -128,7 +141,7 @@ class AuthManager(private val appContext: Context) {
             throw ce
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In cancelled by user", e)
-            Result.failure(IllegalStateException("Sign-in cancelled."))
+            Result.failure(IllegalStateException("Sign-in cancelled. Please select a Google account to continue."))
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google account available on device", e)
             Result.failure(IllegalStateException("No Google account found on this device. Add a Google account in device settings."))
@@ -150,13 +163,7 @@ class AuthManager(private val appContext: Context) {
 
     private fun resolveWebClientId(): String? {
         return runCatching {
-            val resId = appContext.resources.getIdentifier(
-                "default_web_client_id",
-                "string",
-                appContext.packageName
-            )
-            if (resId == 0) null
-            else appContext.getString(resId).trim().takeIf { it.isNotEmpty() }
+            appContext.getString(R.string.default_web_client_id).trim().takeIf { it.isNotEmpty() }
         }.getOrNull()
     }
 

@@ -16,6 +16,7 @@
         "openingWorkingDays": { "type": "integer", "description": "Opening cumulative working days baseline." },
         "companyDisplayName": { "type": "string", "description": "Optional display override for daily operational exports." },
         "autoApproveInviteJoins": { "type": "boolean", "description": "When true, field officers joining via Site Invite Code enter immediately as APPROVED OFFICER." },
+        "pcPortalUrl": { "type": "string", "description": "Optional HTTPS URL of the live Sentinel Safe PC Web Portal configured by the Super Admin." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
       },
@@ -34,18 +35,41 @@
         "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REVOKED"], "description": "Approval lifecycle status." },
         "approvedByUid": { "type": "string", "description": "UID of approving manager, or empty string if pending." },
         "profilePhotoBase64": { "type": "string", "description": "Compressed profile selfie/photo Base64 JPEG required before entering workspace." },
+        "designation": { "type": "string", "description": "Self-entered teammate designation or job title." },
+        "phoneNumber": { "type": "string", "description": "Self-entered or verified teammate mobile number." },
+        "department": { "type": "string", "description": "Self-entered department or company name." },
+        "employeeId": { "type": "string", "description": "Self-entered employee identifier." },
         "requestedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
       },
       "required": ["uid", "workspaceId", "email", "displayName", "role", "status", "approvedByUid", "requestedAt", "updatedAt"]
     },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Self-entered teammate identity details captured on first login and mirrored into workspace membership records.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "fullName": { "type": "string" },
+        "designation": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "department": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "email": { "type": "string" },
+        "profileCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "designation", "phoneNumber", "department", "employeeId", "email", "profileCompleted", "createdAt", "updatedAt"]
+    },
     "ManagerAccessRequest": {
       "title": "ManagerAccessRequest",
-      "description": "Request from a non-owner user to obtain Super-Admin approval to create a new Manager site workspace.",
+      "description": "Request from a non-owner user to obtain Super-Admin approval to create a new Manager site workspace, valid for 24 hours while pending.",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
         "email": { "type": "string" },
+        "phoneNumber": { "type": "string" },
         "displayName": { "type": "string" },
         "companyName": { "type": "string" },
         "siteName": { "type": "string" },
@@ -53,6 +77,7 @@
         "reason": { "type": "string" },
         "status": { "type": "string", "enum": ["PENDING", "APPROVED", "DECLINED"] },
         "reviewedByEmail": { "type": "string" },
+        "expiresAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -66,7 +91,7 @@
         "workspaceId": { "type": "string" },
         "actorUid": { "type": "string" },
         "actorName": { "type": "string" },
-        "moduleKey": { "type": "string", "enum": ["OBSERVATION", "GOOD_PRACTICE", "TBT", "PERMIT", "CHECKLIST", "DAILY_MANPOWER", "DAILY_PERMIT", "KY", "NEAR_MISS", "CAPA", "FIRST_AID", "CERTIFICATE", "SAFETY_LIBRARY", "ORG_CHART", "WORKSPACE"] },
+        "moduleKey": { "type": "string", "enum": ["OBSERVATION", "GOOD_PRACTICE", "TBT", "PERMIT", "CHECKLIST", "DAILY_MANPOWER", "DAILY_PERMIT", "KY", "NEAR_MISS", "CAPA", "FIRST_AID", "CERTIFICATE", "SAFETY_LIBRARY", "ORG_CHART", "SITE_REFERENCE", "ICLEAN_DOCS", "WORKSPACE"] },
         "actionType": { "type": "string", "enum": ["UPLOADED", "UPDATED", "STATUS_CHANGED"] },
         "recordId": { "type": "string" },
         "recordTitle": { "type": "string" },
@@ -74,6 +99,25 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "actorUid", "actorName", "moduleKey", "actionType", "recordId", "recordTitle", "summaryText", "createdAt"]
+    },
+    "TataQrCode": {
+      "title": "TataQrCode",
+      "description": "Workspace-synced TATA Microsoft Forms QR code / direct Chrome link entry editable by all approved site teammates.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "userId": { "type": "string" },
+        "submittedByName": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "title": { "type": "string" },
+        "url": { "type": "string" },
+        "category": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["LINK", "QR_SCAN", "QR_IMAGE"] },
+        "qrImageBase64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "userId", "submittedByName", "sortOrder", "title", "url", "category", "sourceType", "createdAt", "updatedAt"]
     },
     "WorkspaceInvite": {
       "title": "WorkspaceInvite",
@@ -781,6 +825,60 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["companyId", "siteId", "userId", "isDeleted", "createdAt", "updatedAt"]
+    },
+    "IcleanEhsDocument": {
+      "title": "IcleanEhsDocument",
+      "description": "Team-shared document in ICLEAN EHS DOCUMENTS hub supporting PDF, Excel, Images, and DOCX with custom categories and preset/custom tags. All approved workspace members can upload and read; Admins and uploader can rename/edit tags; Admins can delete.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "userId": { "type": "string" },
+        "uploadedByName": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "notes": { "type": "string" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "fileName": { "type": "string" },
+        "fileType": { "type": "string", "enum": ["PDF", "EXCEL", "IMAGE", "DOCX"] },
+        "fileExtension": { "type": "string", "enum": ["pdf", "xls", "xlsx", "jpg", "jpeg", "png", "webp", "docx"] },
+        "mimeType": { "type": "string" },
+        "fileSizeBytes": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "fileRevisionId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "userId", "uploadedByName", "title", "category", "notes", "fileName", "fileType", "fileExtension", "mimeType", "fileSizeBytes", "chunkCount", "fileRevisionId", "createdAt", "updatedAt"]
+    },
+    "IcleanEhsCategory": {
+      "title": "IcleanEhsCategory",
+      "description": "Custom workspace-shared category for ICLEAN EHS DOCUMENTS. Any approved teammate can create; Admins and creator can rename; Admins can delete.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "name": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "userId", "createdByName", "name", "createdAt", "updatedAt"]
+    },
+    "IcleanEhsDocumentChunk": {
+      "title": "IcleanEhsDocumentChunk",
+      "description": "Ordered Base64 file chunk payload for an IcleanEhsDocument.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "userId": { "type": "string" },
+        "documentId": { "type": "string" },
+        "fileRevisionId": { "type": "string" },
+        "chunkIndex": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "dataBase64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "userId", "documentId", "fileRevisionId", "chunkIndex", "totalChunks", "dataBase64", "createdAt"]
     }
   },
   "firestore": {
@@ -891,6 +989,26 @@
     "/siteReferenceFileChunks/{chunkId}": {
       "schema": { "$ref": "#/entities/SiteReferenceFileChunk" },
       "description": "Ordered Base64 PDF chunks for HIRA, JSA, and WMS reference documents."
+    },
+    "/userProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Self-entered teammate profile details captured on first login."
+    },
+    "/icleanEhsDocuments/{docId}": {
+      "schema": { "$ref": "#/entities/IcleanEhsDocument" },
+      "description": "ICLEAN EHS DOCUMENTS team sharing hub (PDF, Excel, Images, DOCX). All logged-in workspace teammates can upload and view; Admins and uploader can rename; Admins can delete."
+    },
+    "/icleanEhsCategories/{categoryId}": {
+      "schema": { "$ref": "#/entities/IcleanEhsCategory" },
+      "description": "Custom workspace categories for ICLEAN EHS DOCUMENTS. All teammates can add; Admins and creator can rename."
+    },
+    "/icleanEhsDocumentChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/IcleanEhsDocumentChunk" },
+      "description": "Ordered Base64 file chunks for ICLEAN EHS DOCUMENTS shared files."
+    },
+    "/tataQrCodes/{itemId}": {
+      "schema": { "$ref": "#/entities/TataQrCode" },
+      "description": "Workspace-synced TATA QR CODES and Microsoft Forms quick links (16 pre-loaded + team additions)."
     },
     "/platformAdmins/{uid}": {
       "schema": { "$ref": "#/entities/PlatformAdmin" },

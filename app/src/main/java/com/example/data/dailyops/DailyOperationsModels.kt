@@ -243,6 +243,124 @@ object DailyManpowerCalculator {
     }
 }
 
+data class DailyPermitCustomCategory(
+    val id: String,
+    val name: String,
+    val dayCount: Int = 0,
+    val nightCount: Int = 0
+)
+
+data class DailyPermitCustomConfig(
+    val hotWorkLabel: String = "Hot Work",
+    val generalColdLabel: String = "Gen/Cold",
+    val liftingLabel: String = "Lifting",
+    val heightLabel: String = "Height",
+    val otherLabel: String = "Other",
+    val extraCategories: List<DailyPermitCustomCategory> = emptyList()
+) {
+    val extraDayTotal: Int get() = extraCategories.sumOf { it.dayCount.coerceAtLeast(0) }
+    val extraNightTotal: Int get() = extraCategories.sumOf { it.nightCount.coerceAtLeast(0) }
+    val hasCustomizations: Boolean
+        get() = hotWorkLabel != "Hot Work" ||
+            generalColdLabel != "Gen/Cold" ||
+            liftingLabel != "Lifting" ||
+            heightLabel != "Height" ||
+            otherLabel != "Other" ||
+            extraCategories.isNotEmpty()
+}
+
+object DailyPermitCustomSerializer {
+    fun encode(config: DailyPermitCustomConfig): String {
+        if (!config.hasCustomizations) return ""
+        val root = JSONObject()
+        val labels = JSONObject().apply {
+            put("hotWork", config.hotWorkLabel.trim().ifEmpty { "Hot Work" }.take(32))
+            put("generalCold", config.generalColdLabel.trim().ifEmpty { "Gen/Cold" }.take(32))
+            put("lifting", config.liftingLabel.trim().ifEmpty { "Lifting" }.take(32))
+            put("height", config.heightLabel.trim().ifEmpty { "Height" }.take(32))
+            put("other", config.otherLabel.trim().ifEmpty { "Other" }.take(32))
+        }
+        root.put("labels", labels)
+        val extras = JSONArray()
+        config.extraCategories.take(20).forEach { cat ->
+            val cleanName = cat.name.trim().take(40)
+            if (cleanName.isNotEmpty()) {
+                extras.put(
+                    JSONObject().apply {
+                        put("id", cat.id.take(40))
+                        put("name", cleanName)
+                        put("day", cat.dayCount.coerceAtLeast(0))
+                        put("night", cat.nightCount.coerceAtLeast(0))
+                    }
+                )
+            }
+        }
+        root.put("extras", extras)
+        return root.toString()
+    }
+
+    fun decode(raw: String?): DailyPermitCustomConfig {
+        if (raw.isNullOrBlank()) return DailyPermitCustomConfig()
+        return runCatching {
+            val root = JSONObject(raw)
+            val labels = root.optJSONObject("labels")
+            val extrasArr = root.optJSONArray("extras")
+            val extras = buildList {
+                if (extrasArr != null) {
+                    for (i in 0 until extrasArr.length()) {
+                        val obj = extrasArr.optJSONObject(i) ?: continue
+                        val name = obj.optString("name").trim()
+                        if (name.isEmpty()) continue
+                        add(
+                            DailyPermitCustomCategory(
+                                id = obj.optString("id").ifBlank { "custom_$i" },
+                                name = name,
+                                dayCount = obj.optInt("day", 0).coerceAtLeast(0),
+                                nightCount = obj.optInt("night", 0).coerceAtLeast(0)
+                            )
+                        )
+                    }
+                }
+            }
+            DailyPermitCustomConfig(
+                hotWorkLabel = labels?.optString("hotWork").orEmpty().ifBlank { "Hot Work" },
+                generalColdLabel = labels?.optString("generalCold").orEmpty().ifBlank { "Gen/Cold" },
+                liftingLabel = labels?.optString("lifting").orEmpty().ifBlank { "Lifting" },
+                heightLabel = labels?.optString("height").orEmpty().ifBlank { "Height" },
+                otherLabel = labels?.optString("other").orEmpty().ifBlank { "Other" },
+                extraCategories = extras
+            )
+        }.getOrDefault(DailyPermitCustomConfig())
+    }
+}
+
+object DailyPermitCategoryPrefs {
+    private const val PREFS_NAME = "sentinel_daily_permit_categories"
+
+    fun loadTemplate(context: android.content.Context, workspaceId: String): DailyPermitCustomConfig {
+        if (workspaceId.isBlank()) return DailyPermitCustomConfig()
+        val prefs = context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val raw = prefs.getString("tpl_$workspaceId", null)
+        val decoded = DailyPermitCustomSerializer.decode(raw)
+        return decoded.copy(
+            extraCategories = decoded.extraCategories.map { it.copy(dayCount = 0, nightCount = 0) }
+        )
+    }
+
+    fun saveTemplate(
+        context: android.content.Context,
+        workspaceId: String,
+        config: DailyPermitCustomConfig
+    ) {
+        if (workspaceId.isBlank()) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val template = config.copy(
+            extraCategories = config.extraCategories.map { it.copy(dayCount = 0, nightCount = 0) }
+        )
+        prefs.edit().putString("tpl_$workspaceId", DailyPermitCustomSerializer.encode(template)).apply()
+    }
+}
+
 data class DailyPermitLog(
     val id: String = "",
     val workspaceId: String = "",
@@ -265,6 +383,7 @@ data class DailyPermitLog(
     val totalNightPermits: Int = 0,
     val grandTotal: Int = 0,
     val remarks: String = "",
+    val customCategoriesJson: String = "",
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
     val lastEditedByUid: String = "",
@@ -275,6 +394,7 @@ data class DailyPermitLog(
     val displayDate: String get() = EhsDateFormatter.isoToDisplay(dateIso)
     val formattedSerial: String get() = customSerial.trim().ifEmpty { serialNumber.toString() }
     val wasManagerAudited: Boolean get() = lastEditReason.isNotBlank() || editHistory.isNotEmpty()
+    val parsedCustomConfig: DailyPermitCustomConfig get() = DailyPermitCustomSerializer.decode(customCategoriesJson)
 }
 
 object DailyPermitCalculator {
@@ -291,18 +411,22 @@ object DailyPermitCalculator {
         nightGeneralCold: Int,
         nightLifting: Int,
         nightHeight: Int,
-        nightOtherPermits: Int
+        nightOtherPermits: Int,
+        extraDay: Int = 0,
+        extraNight: Int = 0
     ): Triple<Int, Int, Int> {
         val dayTotal = dayHotWork.coerceAtLeast(0) +
             dayGeneralCold.coerceAtLeast(0) +
             dayLifting.coerceAtLeast(0) +
             dayHeight.coerceAtLeast(0) +
-            dayOtherPermits.coerceAtLeast(0)
+            dayOtherPermits.coerceAtLeast(0) +
+            extraDay.coerceAtLeast(0)
         val nightTotal = nightHotWork.coerceAtLeast(0) +
             nightGeneralCold.coerceAtLeast(0) +
             nightLifting.coerceAtLeast(0) +
             nightHeight.coerceAtLeast(0) +
-            nightOtherPermits.coerceAtLeast(0)
+            nightOtherPermits.coerceAtLeast(0) +
+            extraNight.coerceAtLeast(0)
         return Triple(dayTotal, nightTotal, dayTotal + nightTotal)
     }
 }

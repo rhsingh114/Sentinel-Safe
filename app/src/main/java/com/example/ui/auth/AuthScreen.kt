@@ -1,7 +1,13 @@
 package com.example.ui.auth
 
-import android.app.Activity
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,12 +16,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,13 +44,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.ui.assistant.CompactMascotWelcomePill
+import com.example.R
 import com.example.ui.components.HseAmbientBackground
 import com.example.ui.components.SentinelBrandEmblem
 import com.example.ui.theme.SentinelColors
@@ -55,8 +67,29 @@ fun AuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = SentinelColors.current
+
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val pulseTransition = rememberInfiniteTransition(label = "auth_shield_halo")
+    val haloScale by pulseTransition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "auth_halo_scale"
+    )
+    val haloAlpha by pulseTransition.animateFloat(
+        initialValue = 0.24f,
+        targetValue = 0.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "auth_halo_alpha"
+    )
 
     Scaffold(
         contentWindowInsets = WindowInsets.systemBars,
@@ -67,6 +100,7 @@ fun AuthScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .imePadding()
                     .verticalScroll(rememberScrollState()),
                 contentAlignment = Alignment.Center
             ) {
@@ -74,12 +108,12 @@ fun AuthScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 440.dp)
-                        .padding(horizontal = 28.dp, vertical = 32.dp),
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = Color.White.copy(alpha = 0.9f),
+                        color = Color.White.copy(alpha = 0.92f),
                         border = BorderStroke(1.dp, colors.emeraldHeader.copy(alpha = 0.22f))
                     ) {
                         Row(
@@ -88,13 +122,13 @@ fun AuthScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Security,
-                                contentDescription = "Sentinel Safe Shield",
+                                contentDescription = stringResource(R.string.auth_shield_cd),
                                 tint = colors.emeraldHeader,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "INDUSTRIAL EHS MANAGEMENT",
+                                text = stringResource(R.string.auth_tagline_badge),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.emeraldHeader,
                                 fontWeight = FontWeight.Bold
@@ -102,54 +136,64 @@ fun AuthScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(30.dp))
+                    Spacer(Modifier.height(26.dp))
 
-                    Surface(
-                        shape = RoundedCornerShape(32.dp),
-                        color = Color.White.copy(alpha = 0.96f),
-                        shadowElevation = 10.dp,
-                        border = BorderStroke(1.5.dp, colors.emeraldHeader.copy(alpha = 0.16f))
-                    ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Box(
-                            modifier = Modifier.padding(22.dp),
-                            contentAlignment = Alignment.Center
+                            modifier = Modifier
+                                .size(156.dp)
+                                .scale(haloScale)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            colors.emeraldHeader.copy(alpha = haloAlpha),
+                                            colors.emeraldHeader.copy(alpha = 0f)
+                                        )
+                                    )
+                                )
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(30.dp),
+                            color = Color.White.copy(alpha = 0.97f),
+                            shadowElevation = 12.dp,
+                            border = BorderStroke(1.5.dp, colors.emeraldHeader.copy(alpha = 0.18f))
                         ) {
-                            SentinelBrandEmblem(size = 104.dp)
+                            Box(
+                                modifier = Modifier.padding(20.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                SentinelBrandEmblem(size = 96.dp)
+                            }
                         }
                     }
 
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(22.dp))
 
                     Text(
-                        text = "Sentinel Safe",
+                        text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.displaySmall,
                         color = colors.emeraldHeader,
                         fontWeight = FontWeight.ExtraBold,
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
 
                     Text(
-                        text = "Zero-Harm Site Safety & Team Operations",
-                        style = MaterialTheme.typography.bodyLarge,
+                        text = stringResource(R.string.auth_subtitle_universal),
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(Modifier.height(22.dp))
-
-                    CompactMascotWelcomePill(
-                        title = "Hello Team! Welcome to iCLEAN EHS",
-                        subtitle = "Sign in to manage PPE, TPI, HIRA, Permits, TBTs & site safety live.",
-                        darkVariant = false
-                    )
-
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(30.dp))
 
                     errorMessage?.takeIf { it.isNotBlank() }?.let { errText ->
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_error_banner"),
                             shape = MaterialTheme.shapes.medium,
                             color = colors.openRedSoft,
                             border = BorderStroke(1.dp, colors.openRed.copy(alpha = 0.35f))
@@ -161,16 +205,15 @@ fun AuthScreen(
                                 modifier = Modifier.padding(12.dp)
                             )
                         }
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(14.dp))
                     }
 
                     Button(
                         onClick = {
-                            val activity = context as? Activity ?: context
                             isSigningIn = true
                             errorMessage = null
                             scope.launch {
-                                val res = authManager.signInWithGoogle(activity)
+                                val res = authManager.signInWithGoogle(context)
                                 isSigningIn = false
                                 res.onFailure { err ->
                                     errorMessage = err.message ?: "Unable to complete Google Sign-In."
@@ -180,7 +223,7 @@ fun AuthScreen(
                         enabled = !isSigningIn,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(56.dp)
+                            .height(54.dp)
                             .testTag("google_sign_in_button"),
                         shape = MaterialTheme.shapes.large,
                         colors = ButtonDefaults.buttonColors(
@@ -197,7 +240,7 @@ fun AuthScreen(
                             )
                             Spacer(Modifier.width(12.dp))
                             Text(
-                                text = "Signing in…",
+                                text = stringResource(R.string.auth_signing_in),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -218,7 +261,7 @@ fun AuthScreen(
                             }
                             Spacer(Modifier.width(12.dp))
                             Text(
-                                text = "Continue with Google",
+                                text = stringResource(R.string.auth_continue_with_google),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -228,7 +271,7 @@ fun AuthScreen(
                     Spacer(Modifier.height(16.dp))
 
                     Text(
-                        text = "Sign in with your Google account to access your site workspace.",
+                        text = stringResource(R.string.auth_google_footer_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center

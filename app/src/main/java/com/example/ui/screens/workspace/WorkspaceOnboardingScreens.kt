@@ -124,7 +124,7 @@ fun WorkspaceOnboardingScreen(
                     Column {
                         Text("Sentinel Safe", fontWeight = FontWeight.Bold)
                         Text(
-                            text = viewModel.currentEmail,
+                            text = viewModel.currentEmail.ifBlank { viewModel.currentPhoneNumber },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.85f)
                         )
@@ -449,7 +449,12 @@ fun WorkspaceOnboardingScreen(
                         }
                     }
                 } else {
-                    // Discreet secondary Manager Access Request flow for non-super-admins
+                    // Discreet secondary Manager Access Request flow for non-super-admins (with 24h validity)
+                    val isReqExpired = ownManagerRequest?.isExpiredAt() == true
+                    val canSubmitOrResubmit = ownManagerRequest == null ||
+                        ownManagerRequest.statusEnum == ManagerRequestStatus.DECLINED ||
+                        isReqExpired
+
                     Card(
                         shape = MaterialTheme.shapes.large,
                         colors = CardDefaults.cardColors(containerColor = colors.mutedSurface),
@@ -468,37 +473,42 @@ fun WorkspaceOnboardingScreen(
                                 Text(
                                     text = "Setting up a new site as EHS Manager?",
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 ownManagerRequest?.let { req ->
                                     StatusPill(
-                                        label = req.statusEnum.displayLabel,
-                                        containerColor = when (req.statusEnum) {
-                                            ManagerRequestStatus.PENDING -> colors.wipAmberSoft
-                                            ManagerRequestStatus.APPROVED -> colors.closedGreenSoft
-                                            ManagerRequestStatus.DECLINED -> colors.openRedSoft
+                                        label = if (isReqExpired) "Expired (24h)" else req.statusEnum.displayLabel,
+                                        containerColor = when {
+                                            isReqExpired -> colors.openRedSoft
+                                            req.statusEnum == ManagerRequestStatus.PENDING -> colors.wipAmberSoft
+                                            req.statusEnum == ManagerRequestStatus.APPROVED -> colors.closedGreenSoft
+                                            else -> colors.openRedSoft
                                         },
-                                        contentColor = when (req.statusEnum) {
-                                            ManagerRequestStatus.PENDING -> colors.wipAmber
-                                            ManagerRequestStatus.APPROVED -> colors.closedGreen
-                                            ManagerRequestStatus.DECLINED -> colors.openRed
+                                        contentColor = when {
+                                            isReqExpired -> colors.openRed
+                                            req.statusEnum == ManagerRequestStatus.PENDING -> colors.wipAmber
+                                            req.statusEnum == ManagerRequestStatus.APPROVED -> colors.closedGreen
+                                            else -> colors.openRed
                                         }
                                     )
                                 }
                             }
                             Text(
-                                text = when (ownManagerRequest?.statusEnum) {
-                                    ManagerRequestStatus.PENDING ->
-                                        "Your manager workspace request for ${ownManagerRequest.companyName} (${ownManagerRequest.siteName}) is awaiting Super-Admin review."
-                                    ManagerRequestStatus.DECLINED ->
+                                text = when {
+                                    isReqExpired ->
+                                        "Your manager workspace request expired after 24 hours. Please submit a fresh request."
+                                    ownManagerRequest?.statusEnum == ManagerRequestStatus.PENDING ->
+                                        "Your request for ${ownManagerRequest.companyName} (${ownManagerRequest.siteName}) is awaiting Super-Admin review (${ownManagerRequest.remainingValidityLabel()}). You will be notified immediately once approved."
+                                    ownManagerRequest?.statusEnum == ManagerRequestStatus.DECLINED ->
                                         "Your previous request was declined. You may update your site details and resubmit."
                                     else ->
-                                        "New site workspaces require Super-Admin approval before activation."
+                                        "New site workspaces require Super-Admin approval (requests stay valid for 24 hours)."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (ownManagerRequest?.statusEnum != ManagerRequestStatus.PENDING) {
+                            if (canSubmitOrResubmit) {
                                 TextButton(
                                     onClick = { showManagerRequestDialog = true },
                                     modifier = Modifier.testTag("request_manager_access_button")
@@ -506,7 +516,7 @@ fun WorkspaceOnboardingScreen(
                                     Icon(Icons.Filled.Business, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        if (ownManagerRequest?.statusEnum == ManagerRequestStatus.DECLINED) {
+                                        if (ownManagerRequest != null) {
                                             "Resubmit Manager Access Request"
                                         } else {
                                             "Request Manager Access"
@@ -913,6 +923,215 @@ fun MandatoryProfilePhotoGateScreen(
                         Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text("Choose Photo from Gallery")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TeammateProfileSetupScreen(
+    viewModel: WorkspaceViewModel,
+    defaultName: String,
+    defaultEmail: String,
+    defaultPhone: String,
+    onSignOut: () -> Unit
+) {
+    val colors = SentinelColors.current
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+
+    var fullName by remember(defaultName) { mutableStateOf(defaultName) }
+    var designation by remember { mutableStateOf("") }
+    var phoneNumber by remember(defaultPhone) { mutableStateOf(defaultPhone) }
+    var department by remember { mutableStateOf("") }
+    var employeeId by remember { mutableStateOf("") }
+
+    val canSubmit = fullName.trim().isNotBlank() &&
+        designation.trim().isNotBlank() &&
+        phoneNumber.trim().length >= 6 &&
+        department.trim().isNotBlank() &&
+        employeeId.trim().isNotBlank()
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.systemBars,
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("Your Teammate Details", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = defaultEmail.ifBlank { defaultPhone },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.emeraldHeader,
+                    titleContentColor = Color.White,
+                    actionIconContentColor = Color.White
+                ),
+                actions = {
+                    IconButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.testTag("profile_setup_sign_out_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign out")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, colors.cardBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = "Teammate profile details",
+                            tint = colors.emeraldHeader,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Complete Your Profile",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Enter your details once so your team and safety reports display your identity accurately.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    errorMessage?.takeIf { it.isNotBlank() }?.let { errText ->
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = colors.openRedSoft,
+                            border = BorderStroke(1.dp, colors.openRed.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = errText,
+                                color = colors.openRed,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = fullName,
+                        onValueChange = { fullName = it },
+                        label = { Text("Full Name *") },
+                        placeholder = { Text("e.g., Ramesh Kumar") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_full_name_input")
+                    )
+
+                    OutlinedTextField(
+                        value = designation,
+                        onValueChange = { designation = it },
+                        label = { Text("Designation / Role Title *") },
+                        placeholder = { Text("e.g., EHS Engineer, Site Supervisor, Technician") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_designation_input")
+                    )
+
+                    OutlinedTextField(
+                        value = phoneNumber,
+                        onValueChange = { phoneNumber = it },
+                        label = { Text("Mobile Number *") },
+                        placeholder = { Text("+91 9876543210") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_phone_input")
+                    )
+
+                    OutlinedTextField(
+                        value = department,
+                        onValueChange = { department = it },
+                        label = { Text("Department / Company *") },
+                        placeholder = { Text("e.g., Cleanroom EHS / iCLEAN") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_department_input")
+                    )
+
+                    OutlinedTextField(
+                        value = employeeId,
+                        onValueChange = { employeeId = it },
+                        label = { Text("Employee ID *") },
+                        placeholder = { Text("e.g., EMP-1042") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_employee_id_input")
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Button(
+                        onClick = {
+                            viewModel.saveOwnProfileDetails(
+                                fullName = fullName,
+                                designation = designation,
+                                phoneNumber = phoneNumber,
+                                department = department,
+                                employeeId = employeeId
+                            )
+                        },
+                        enabled = !isBusy && canSubmit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("save_teammate_profile_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.emeraldHeader)
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Save Details & Continue", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

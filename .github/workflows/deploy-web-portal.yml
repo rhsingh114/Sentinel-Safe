@@ -1,0 +1,93 @@
+name: Deploy Sentinel Safe PC Web Portal
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "web-portal/**"
+      - ".github/workflows/deploy-web-portal.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Inject Firebase Web Config from Actions secret or variable
+        env:
+          FIREBASE_WEB_CONFIG_JSON: ${{ secrets.FIREBASE_WEB_CONFIG_JSON || vars.FIREBASE_WEB_CONFIG_JSON }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const raw = (process.env.FIREBASE_WEB_CONFIG_JSON || "").trim();
+            if (!raw) {
+              console.log("FIREBASE_WEB_CONFIG_JSON not set; deploying with in-browser Setup Assistant fallback.");
+              process.exit(0);
+            }
+            let parsed;
+            try {
+              parsed = JSON.parse(raw);
+            } catch (err) {
+              console.error("Invalid JSON in FIREBASE_WEB_CONFIG_JSON:", err.message);
+              process.exit(1);
+            }
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              console.error("FIREBASE_WEB_CONFIG_JSON must be a JSON object.");
+              process.exit(1);
+            }
+            const allowedKeys = [
+              "apiKey",
+              "authDomain",
+              "projectId",
+              "storageBucket",
+              "messagingSenderId",
+              "appId",
+              "measurementId"
+            ];
+            const clean = {};
+            for (const key of allowedKeys) {
+              if (typeof parsed[key] === "string" && parsed[key].trim()) {
+                clean[key] = parsed[key].trim();
+              }
+            }
+            if (!clean.apiKey || !clean.projectId) {
+              console.error("FIREBASE_WEB_CONFIG_JSON must include at least apiKey and projectId.");
+              process.exit(1);
+            }
+            const output = "// Auto-generated during GitHub Pages deployment.\nwindow.SENTINEL_FIREBASE_CONFIG = " + JSON.stringify(clean, null, 2) + ";\n";
+            fs.writeFileSync("web-portal/firebase-config.js", output, "utf8");
+            console.log("Injected Firebase Web config for project:", clean.projectId);
+          '
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload web-portal artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web-portal
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -152,27 +152,38 @@ object DailyOperationsExporter {
         siteProfile: SiteProfile?,
         outputStream: OutputStream
     ) {
+        val sortedLogs = logs.sortedBy { it.dateIso }
+        val latestCfg = sortedLogs.lastOrNull { it.customCategoriesJson.isNotBlank() }?.parsedCustomConfig
+            ?: DailyPermitCustomConfig()
         val headers = listOf(
             "Sl.No", "Date",
-            "Day Hot Work", "Day General/Cold", "Day Lifting", "Day Height", "Day Other", "Total Day",
-            "Night Hot Work", "Night General/Cold", "Night Lifting", "Night Height", "Night Other", "Total Night",
-            "Grand Total", "Remarks"
+            "Day ${latestCfg.hotWorkLabel}", "Day ${latestCfg.generalColdLabel}", "Day ${latestCfg.liftingLabel}",
+            "Day ${latestCfg.heightLabel}", "Day ${latestCfg.otherLabel}", "Total Day",
+            "Night ${latestCfg.hotWorkLabel}", "Night ${latestCfg.generalColdLabel}", "Night ${latestCfg.liftingLabel}",
+            "Night ${latestCfg.heightLabel}", "Night ${latestCfg.otherLabel}", "Total Night",
+            "Grand Total", "Remarks & Custom Categories"
         )
-        val rows = logs.sortedBy { it.dateIso }.map { l ->
+        val rows = sortedLogs.map { l ->
+            val extrasSummary = l.parsedCustomConfig.extraCategories
+                .filter { it.dayCount > 0 || it.nightCount > 0 }
+                .joinToString("; ") { "${it.name}: D${it.dayCount}/N${it.nightCount}" }
+            val combinedRemarks = listOf(l.remarks.trim(), extrasSummary)
+                .filter { it.isNotBlank() }
+                .joinToString(" | ")
             listOf(
                 l.formattedSerial, l.displayDate,
                 l.dayHotWork.toString(), l.dayGeneralCold.toString(), l.dayLifting.toString(),
                 l.dayHeight.toString(), l.dayOtherPermits.toString(), l.totalDayPermits.toString(),
                 l.nightHotWork.toString(), l.nightGeneralCold.toString(), l.nightLifting.toString(),
                 l.nightHeight.toString(), l.nightOtherPermits.toString(), l.totalNightPermits.toString(),
-                l.grandTotal.toString(), l.remarks
+                l.grandTotal.toString(), combinedRemarks
             )
         }
         val colWidths = listOf(
             10.0, 14.0,
             12.0, 13.0, 11.0, 11.0, 11.0, 12.0,
             12.0, 13.0, 11.0, 11.0, 11.0, 12.0,
-            14.0, 24.0
+            14.0, 28.0
         )
         val siteName = siteProfile?.siteName?.ifBlank { siteProfile.companyName }
             ?: siteProfile?.companyName
@@ -208,10 +219,26 @@ object DailyOperationsExporter {
         val thP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(140, 45, 12); textSize = 7.4f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
         val tdP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(25, 32, 28); textSize = 7.4f }
 
+        val sortedLogs = logs.sortedBy { it.dateIso }
+        val latestCfg = sortedLogs.lastOrNull { it.customCategoriesJson.isNotBlank() }?.parsedCustomConfig
+            ?: DailyPermitCustomConfig()
+
         val cols = listOf(
-            "Date" to 72f, "D.Hot" to 42f, "D.Gen" to 42f, "D.Lift" to 42f, "D.Hgt" to 42f, "D.Oth" to 42f, "Tot.D" to 48f,
-            "N.Hot" to 42f, "N.Gen" to 42f, "N.Lift" to 42f, "N.Hgt" to 42f, "N.Oth" to 42f, "Tot.N" to 48f,
-            "Grand" to 52f, "Remarks" to 154f
+            "Date" to 72f,
+            "D.${latestCfg.hotWorkLabel.take(4)}" to 42f,
+            "D.${latestCfg.generalColdLabel.take(4)}" to 42f,
+            "D.${latestCfg.liftingLabel.take(4)}" to 42f,
+            "D.${latestCfg.heightLabel.take(4)}" to 42f,
+            "D.${latestCfg.otherLabel.take(4)}" to 42f,
+            "Tot.D" to 48f,
+            "N.${latestCfg.hotWorkLabel.take(4)}" to 42f,
+            "N.${latestCfg.generalColdLabel.take(4)}" to 42f,
+            "N.${latestCfg.liftingLabel.take(4)}" to 42f,
+            "N.${latestCfg.heightLabel.take(4)}" to 42f,
+            "N.${latestCfg.otherLabel.take(4)}" to 42f,
+            "Tot.N" to 48f,
+            "Grand" to 52f,
+            "Remarks / Custom" to 154f
         )
 
         var pageNum = 1
@@ -234,7 +261,7 @@ object DailyOperationsExporter {
         }
 
         var y = drawHeader()
-        logs.sortedBy { it.dateIso }.forEach { l ->
+        sortedLogs.forEach { l ->
             if (y + 18f > pageH - 24f) {
                 doc.finishPage(page)
                 pageNum++
@@ -242,12 +269,19 @@ object DailyOperationsExporter {
                 c = page.canvas
                 y = drawHeader()
             }
+            val extrasSummary = l.parsedCustomConfig.extraCategories
+                .filter { it.dayCount > 0 || it.nightCount > 0 }
+                .joinToString(",") { "${it.name.take(8)}:${it.dayCount}/${it.nightCount}" }
+            val remarkCell = listOf(l.remarks.trim(), extrasSummary)
+                .filter { it.isNotBlank() }
+                .joinToString(" | ")
+                .take(30)
             val values = listOf(
                 l.displayDate, l.dayHotWork.toString(), l.dayGeneralCold.toString(), l.dayLifting.toString(),
                 l.dayHeight.toString(), l.dayOtherPermits.toString(), l.totalDayPermits.toString(),
                 l.nightHotWork.toString(), l.nightGeneralCold.toString(), l.nightLifting.toString(),
                 l.nightHeight.toString(), l.nightOtherPermits.toString(), l.totalNightPermits.toString(),
-                l.grandTotal.toString(), l.remarks.take(28)
+                l.grandTotal.toString(), remarkCell
             )
             var x = margin
             values.forEachIndexed { idx, v ->

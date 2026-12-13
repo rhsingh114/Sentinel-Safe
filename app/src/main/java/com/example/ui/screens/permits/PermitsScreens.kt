@@ -23,11 +23,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AssignmentTurnedIn
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,6 +48,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -85,8 +93,14 @@ fun PermitsModuleScreen(
     onBack: () -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(PermitModuleType.TBT) }
-    var creatingModule by remember { mutableStateOf<PermitModuleType?>(null) }
+    var activeFormModule by remember { mutableStateOf<PermitModuleType?>(null) }
+    var editingRecordId by remember { mutableStateOf<String?>(null) }
     var showMergeScreen by remember { mutableStateOf(false) }
+    var pendingDeleteRecord by remember { mutableStateOf<MergeablePermitRecord?>(null) }
+
+    val tbts by viewModel.tbts.collectAsStateWithLifecycle()
+    val permits by viewModel.permits.collectAsStateWithLifecycle()
+    val checklists by viewModel.checklists.collectAsStateWithLifecycle()
 
     LaunchedEffect(actionRequest?.id) {
         val req = actionRequest ?: return@LaunchedEffect
@@ -95,18 +109,29 @@ fun PermitsModuleScreen(
         selectedTab = mod
         if (req.openCreateDialog) {
             showMergeScreen = false
-            creatingModule = mod
+            editingRecordId = null
+            activeFormModule = mod
         }
     }
 
-    val activeCreatingModule = creatingModule
+    val formModule = activeFormModule
     when {
-        activeCreatingModule != null -> {
+        formModule != null -> {
+            val editId = editingRecordId
+            val existingTbt = if (formModule == PermitModuleType.TBT && editId != null) tbts.firstOrNull { it.id == editId } else null
+            val existingPermit = if (formModule == PermitModuleType.PERMIT && editId != null) permits.firstOrNull { it.id == editId } else null
+            val existingChecklist = if (formModule == PermitModuleType.CHECKLIST && editId != null) checklists.firstOrNull { it.id == editId } else null
             PermitModuleFormScreen(
-                module = activeCreatingModule,
+                module = formModule,
+                existingTbt = existingTbt,
+                existingPermit = existingPermit,
+                existingChecklist = existingChecklist,
                 workspaceContext = workspaceContext,
                 viewModel = viewModel,
-                onClose = { creatingModule = null }
+                onClose = {
+                    activeFormModule = null
+                    editingRecordId = null
+                }
             )
         }
         showMergeScreen -> {
@@ -119,9 +144,6 @@ fun PermitsModuleScreen(
         else -> {
             BackHandler { onBack() }
             val colors = SentinelColors.current
-            val tbts by viewModel.tbts.collectAsStateWithLifecycle()
-            val permits by viewModel.permits.collectAsStateWithLifecycle()
-            val checklists by viewModel.checklists.collectAsStateWithLifecycle()
             val message by viewModel.message.collectAsStateWithLifecycle()
 
             Box(modifier = Modifier.fillMaxSize()) {
@@ -196,12 +218,17 @@ fun PermitsModuleScreen(
                             }
                         } else {
                             items(mergeableList, key = { it.id }) { rec ->
-                                val canDelete = rec.userId == workspaceContext.currentMember.effectiveUid || workspaceContext.isManager
+                                val canModify = rec.userId == workspaceContext.currentMember.effectiveUid || workspaceContext.isManager
                                 Card(
                                     shape = MaterialTheme.shapes.large,
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                     border = BorderStroke(1.dp, colors.cardBorder),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = canModify) {
+                                            editingRecordId = rec.id
+                                            activeFormModule = rec.module
+                                        }
                                 ) {
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(
@@ -213,9 +240,23 @@ fun PermitsModuleScreen(
                                                 Text(rec.formattedSerial, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = colors.emeraldHeader)
                                                 StatusPill("${rec.photoIds.size} photos", colors.emeraldSoft, colors.emeraldHeader)
                                             }
-                                            if (canDelete) {
-                                                IconButton(onClick = { viewModel.deletePermitModuleRecord(rec.module, rec.id) }) {
-                                                    Icon(Icons.Filled.Delete, contentDescription = "Delete record", tint = colors.openRed)
+                                            if (canModify) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            editingRecordId = rec.id
+                                                            activeFormModule = rec.module
+                                                        },
+                                                        modifier = Modifier.testTag("edit_permit_record_${rec.id}")
+                                                    ) {
+                                                        Icon(Icons.Filled.Edit, contentDescription = "Edit record", tint = colors.emeraldHeader)
+                                                    }
+                                                    IconButton(
+                                                        onClick = { pendingDeleteRecord = rec },
+                                                        modifier = Modifier.testTag("delete_permit_record_${rec.id}")
+                                                    ) {
+                                                        Icon(Icons.Filled.Delete, contentDescription = "Delete record", tint = colors.openRed)
+                                                    }
                                                 }
                                             }
                                         }
@@ -230,7 +271,10 @@ fun PermitsModuleScreen(
                 }
 
                 FloatingActionButton(
-                    onClick = { creatingModule = selectedTab },
+                    onClick = {
+                        editingRecordId = null
+                        activeFormModule = selectedTab
+                    },
                     containerColor = colors.emeraldHeader,
                     contentColor = Color.White,
                     modifier = Modifier
@@ -241,13 +285,44 @@ fun PermitsModuleScreen(
                     Icon(Icons.Filled.Add, contentDescription = "Add ${selectedTab.displayTitle}")
                 }
             }
+
+            pendingDeleteRecord?.let { rec ->
+                AlertDialog(
+                    onDismissRequest = { pendingDeleteRecord = null },
+                    title = { Text("Delete ${rec.module.tabLabel} Record?", fontWeight = FontWeight.Bold) },
+                    text = { Text("Permanently remove ${rec.formattedSerial} (${rec.location}) from the workspace?") },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                viewModel.deletePermitModuleRecord(rec.module, rec.id)
+                                pendingDeleteRecord = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.openRed)
+                        ) {
+                            Text("Delete")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingDeleteRecord = null }) { Text("Cancel") }
+                    }
+                )
+            }
         }
     }
 }
 
+private data class FormPhotoSlot(
+    val existingId: String?,
+    val encoded: EncodedPhoto?,
+    val base64: String
+)
+
 @Composable
 private fun PermitModuleFormScreen(
     module: PermitModuleType,
+    existingTbt: com.example.data.model.TbtRecord?,
+    existingPermit: com.example.data.model.PermitRecord?,
+    existingChecklist: com.example.data.model.ChecklistRecord?,
     workspaceContext: WorkspaceContext,
     viewModel: PermitAndKyViewModel,
     onClose: () -> Unit
@@ -255,28 +330,93 @@ private fun PermitModuleFormScreen(
     BackHandler { onClose() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val colors = SentinelColors.current
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
-    var customSerial by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf(todayIsoDate()) }
-    var location by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var permitRequester by remember { mutableStateOf("") }
-    var permitIssued by remember { mutableStateOf("") }
-    var verifiedByEhs by remember { mutableStateOf(workspaceContext.submittedByName) }
-    val photos = remember { mutableStateListOf<EncodedPhoto>() }
+    val editingId = existingTbt?.id ?: existingPermit?.id ?: existingChecklist?.id
+    val isEditMode = editingId != null
+
+    var customSerial by remember(editingId) {
+        mutableStateOf(
+            existingTbt?.customSerial
+                ?: existingPermit?.customSerial
+                ?: existingChecklist?.customSerial
+                ?: ""
+        )
+    }
+    var date by remember(editingId) {
+        mutableStateOf(
+            existingTbt?.date
+                ?: existingPermit?.date
+                ?: existingChecklist?.date
+                ?: todayIsoDate()
+        )
+    }
+    var location by remember(editingId) {
+        mutableStateOf(
+            existingTbt?.location
+                ?: existingPermit?.location
+                ?: existingChecklist?.location
+                ?: ""
+        )
+    }
+    var description by remember(editingId) {
+        mutableStateOf(
+            existingTbt?.description
+                ?: existingChecklist?.description
+                ?: ""
+        )
+    }
+    var permitRequester by remember(editingId) {
+        mutableStateOf(existingPermit?.permitRequester ?: "")
+    }
+    var permitIssued by remember(editingId) {
+        mutableStateOf(existingPermit?.permitIssued ?: "")
+    }
+    var verifiedByEhs by remember(editingId) {
+        mutableStateOf(existingPermit?.verifiedByEhs ?: workspaceContext.submittedByName)
+    }
+    val photoSlots = remember(editingId) { mutableStateListOf<FormPhotoSlot>() }
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
+
+    LaunchedEffect(editingId) {
+        val existingIds = existingTbt?.photoIds
+            ?: existingPermit?.photoIds
+            ?: existingChecklist?.photoIds
+            ?: emptyList()
+        if (existingIds.isNotEmpty() && photoSlots.isEmpty()) {
+            val loaded = viewModel.loadPhotos(existingIds)
+            existingIds.forEach { pid ->
+                val b64 = loaded[pid]?.dataBase64.orEmpty()
+                if (b64.isNotBlank()) {
+                    photoSlots.add(FormPhotoSlot(existingId = pid, encoded = null, base64 = b64))
+                }
+            }
+        }
+    }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = pendingUri
         if (ok && uri != null) {
-            scope.launch { viewModel.compressUri(uri).onSuccess { if (photos.size < 10) photos.add(it) } }
+            scope.launch {
+                viewModel.compressUri(uri).onSuccess { enc ->
+                    if (photoSlots.size < 10) {
+                        photoSlots.add(FormPhotoSlot(existingId = null, encoded = enc, base64 = enc.base64))
+                    }
+                }
+            }
         }
     }
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            scope.launch { viewModel.compressUri(uri).onSuccess { if (photos.size < 10) photos.add(it) } }
+            scope.launch {
+                viewModel.compressUri(uri).onSuccess { enc ->
+                    if (photoSlots.size < 10) {
+                        photoSlots.add(FormPhotoSlot(existingId = null, encoded = enc, base64 = enc.base64))
+                    }
+                }
+            }
         }
     }
 
@@ -293,7 +433,12 @@ private fun PermitModuleFormScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("New ${module.displayTitle}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.emeraldHeader)
+            Text(
+                text = if (isEditMode) "Edit ${module.displayTitle}" else "New ${module.displayTitle}",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.emeraldHeader
+            )
             OutlinedButton(onClick = onClose) { Text("Back") }
         }
 
@@ -303,6 +448,8 @@ private fun PermitModuleFormScreen(
             onValueChange = { customSerial = it },
             label = { Text("Custom Serial No. (Optional)") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
@@ -310,6 +457,8 @@ private fun PermitModuleFormScreen(
             onValueChange = { location = it },
             label = { Text("Area / Location *") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -319,6 +468,8 @@ private fun PermitModuleFormScreen(
                 onValueChange = { permitRequester = it },
                 label = { Text("Permit Requester *") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -326,6 +477,8 @@ private fun PermitModuleFormScreen(
                 onValueChange = { permitIssued = it },
                 label = { Text("Permit Issued By *") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -333,6 +486,8 @@ private fun PermitModuleFormScreen(
                 onValueChange = { verifiedByEhs = it },
                 label = { Text("Verified by EHS *") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
@@ -346,8 +501,8 @@ private fun PermitModuleFormScreen(
         }
 
         PhotoAttachmentsStrip(
-            title = "Signed Sheets & Evidence Photos",
-            base64Photos = photos.map { it.base64 },
+            title = "Signed Sheets & Evidence Photos (${photoSlots.size}/10)",
+            base64Photos = photoSlots.map { it.base64 },
             maxPhotos = 10,
             onCaptureCamera = {
                 val uri = PhotoProcessor.createTempCameraUri(context, module.moduleKey)
@@ -357,15 +512,46 @@ private fun PermitModuleFormScreen(
             onPickFromGallery = {
                 galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
-            onRemoveAt = { photos.removeAt(it) }
+            onRemoveAt = { idx -> if (idx in photoSlots.indices) photoSlots.removeAt(idx) }
         )
 
         Button(
             onClick = {
-                if (module == PermitModuleType.PERMIT) {
-                    viewModel.savePermit(customSerial, permitRequester, permitIssued, verifiedByEhs, location, date, photos.toList(), onClose)
+                val keptIds = photoSlots.mapNotNull { it.existingId }
+                val newUploads = photoSlots.mapNotNull { it.encoded }
+                if (isEditMode && editingId != null) {
+                    if (module == PermitModuleType.PERMIT) {
+                        viewModel.updatePermit(
+                            recordId = editingId,
+                            customSerial = customSerial,
+                            permitRequester = permitRequester,
+                            permitIssued = permitIssued,
+                            verifiedByEhs = verifiedByEhs,
+                            location = location,
+                            date = date,
+                            keptPhotoIds = keptIds,
+                            newPhotos = newUploads,
+                            onSaved = onClose
+                        )
+                    } else {
+                        viewModel.updateTbtOrChecklist(
+                            module = module,
+                            recordId = editingId,
+                            customSerial = customSerial,
+                            date = date,
+                            description = description,
+                            location = location,
+                            keptPhotoIds = keptIds,
+                            newPhotos = newUploads,
+                            onSaved = onClose
+                        )
+                    }
                 } else {
-                    viewModel.saveTbtOrChecklist(module, customSerial, date, description, location, photos.toList(), onClose)
+                    if (module == PermitModuleType.PERMIT) {
+                        viewModel.savePermit(customSerial, permitRequester, permitIssued, verifiedByEhs, location, date, newUploads, onClose)
+                    } else {
+                        viewModel.saveTbtOrChecklist(module, customSerial, date, description, location, newUploads, onClose)
+                    }
                 }
             },
             enabled = !isBusy,
@@ -376,7 +562,7 @@ private fun PermitModuleFormScreen(
             colors = ButtonDefaults.buttonColors(containerColor = colors.emeraldHeader)
         ) {
             if (isBusy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-            else Text("Save ${module.tabLabel} Record", fontWeight = FontWeight.Bold)
+            else Text(if (isEditMode) "Update ${module.tabLabel} Record" else "Save ${module.tabLabel} Record", fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(24.dp))
     }

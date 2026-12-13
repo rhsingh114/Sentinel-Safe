@@ -53,11 +53,14 @@ import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.ReportProblem
@@ -66,6 +69,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -121,10 +125,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.dailyops.ManpowerOpeningBaseline
+import com.example.data.firestore.FirestoreInstanceProvider
 import com.example.data.incidents.IncidentStatus
 import com.example.data.model.ObservationStatus
+import com.example.data.notifications.EhsAlarmController
+import com.example.data.qrcodes.TataQrCodeRepository
+import com.example.ui.viewmodel.TataQrCodeViewModel
+import com.google.firebase.auth.FirebaseAuth
 import com.example.data.notifications.EhsNotificationHelper
 import com.example.data.notifications.NotificationModuleKey
+import com.example.data.notifications.OverdueEhsSnapshot
 import com.example.data.notifications.ShiftReminderManager
 import com.example.data.security.ActiveTenantContext
 import com.example.data.security.PlatformRole
@@ -138,8 +148,12 @@ import com.example.ui.assistant.EhsDashboardHubState
 import com.example.ui.auth.AuthManager
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.AuthUiState
+import com.example.ui.components.CelebrationEvent
 import com.example.ui.components.CompanyLogoBadge
-import com.example.ui.components.EmergencySosDialog
+import com.example.ui.components.DailyHseTipAndPpeDialog
+import com.example.ui.components.DailyPpePrefs
+import com.example.ui.components.HseCelebrationOverlay
+import com.example.ui.components.HseHeroGradients
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.todayIsoDate
 import com.example.ui.screens.DashboardScreen
@@ -149,6 +163,7 @@ import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SentinelRoute
 import com.example.ui.screens.SiteProfileScreen
 import com.example.ui.screens.certificates.CertificateManagementScreen
+import com.example.ui.screens.contacts.EhsTeamContactsScreen
 import com.example.ui.screens.dailyops.DailyOperationsScreen
 import com.example.ui.screens.governance.AuditAndRecoveryHubScreen
 import com.example.ui.screens.governance.CompanyAdminConsoleScreen
@@ -157,6 +172,7 @@ import com.example.ui.screens.governance.JoinCompanySiteDialog
 import com.example.ui.screens.governance.PlatformSuperAdminConsoleScreen
 import com.example.ui.screens.governance.TopBarSiteContextPill
 import com.example.ui.screens.governance.ViewerReadOnlyBanner
+import com.example.ui.screens.icleandocs.IcleanEhsDocumentsScreen
 import com.example.ui.screens.incidents.FirstAidScreen
 import com.example.ui.screens.incidents.NearMissCapaScreen
 import com.example.ui.screens.ky.KyModuleScreen
@@ -169,12 +185,15 @@ import com.example.ui.screens.workspace.AccessRevokedScreen
 import com.example.ui.screens.workspace.ManagerTeamConsoleScreen
 import com.example.ui.screens.workspace.MandatoryProfilePhotoGateScreen
 import com.example.ui.screens.workspace.PendingApprovalScreen
+import com.example.ui.screens.workspace.TeammateProfileSetupScreen
 import com.example.ui.screens.workspace.WorkspaceOnboardingScreen
 import com.example.ui.security.BiometricLockManager
 import com.example.ui.security.BiometricLockScreen
 import com.example.ui.shortcuts.AssistantActionRequest
 import com.example.ui.shortcuts.LauncherShortcutManager
 import com.example.ui.shortcuts.SentinelDeepLink
+import com.example.ui.theme.EhsThemeController
+import com.example.ui.theme.EhsThemePickerDialog
 import com.example.ui.theme.SentinelColors
 import com.example.ui.theme.SentinelSafeTheme
 import com.example.ui.updates.AppUpdateViewModel
@@ -183,6 +202,7 @@ import com.example.ui.updates.MandatoryUpdateGateDialog
 import com.example.ui.viewmodel.CertificateViewModel
 import com.example.ui.viewmodel.DailyOperationsViewModel
 import com.example.ui.viewmodel.EhsViewModel
+import com.example.ui.viewmodel.IcleanEhsDocumentsViewModel
 import com.example.ui.viewmodel.IncidentSafetyViewModel
 import com.example.ui.viewmodel.MultiCompanyGovernanceViewModel
 import com.example.ui.viewmodel.PermitAndKyViewModel
@@ -206,15 +226,18 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        EhsThemeController.initAndRotateOnLaunch(this)
         EhsNotificationHelper.ensureChannel(this)
-        ShiftReminderManager.ensureScheduledIfEnabled(this)
+        ShiftReminderManager.cancelAllReminders(this)
+        EhsAlarmController.initialize(this)
         LauncherShortcutManager.registerDynamicShortcuts(this)
         handleIncomingIntent(intent)
 
         val authManager = AuthManager(applicationContext)
 
         setContent {
-            SentinelSafeTheme {
+            val themeState by EhsThemeController.state.collectAsStateWithLifecycle()
+            SentinelSafeTheme(preset = themeState.activePreset) {
                 SentinelSafeRoot(
                     activity = this,
                     authManager = authManager,
@@ -288,7 +311,10 @@ private fun SentinelSafeRoot(
             val performSignOut: () -> Unit = {
                 scope.launch { authManager.signOut() }
             }
-            val displayName = user.displayName ?: user.email?.substringBefore("@") ?: "Team Member"
+            val displayName = user.displayName?.takeIf { it.isNotBlank() }
+                ?: user.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+                ?: user.phoneNumber?.takeIf { it.isNotBlank() }
+                ?: "Team Member"
             var biometricUnlocked by remember(user.uid) {
                 mutableStateOf(!BiometricLockManager.isLockEnabled(activity, user.uid))
             }
@@ -297,7 +323,7 @@ private fun SentinelSafeRoot(
                 BiometricLockScreen(
                     activity = activity,
                     userName = displayName,
-                    userEmail = user.email.orEmpty(),
+                    userEmail = user.email.orEmpty().ifBlank { user.phoneNumber.orEmpty() },
                     onUnlocked = { biometricUnlocked = true },
                     onSignOut = performSignOut
                 )
@@ -309,7 +335,8 @@ private fun SentinelSafeRoot(
                             application = activity.application,
                             uid = user.uid,
                             email = user.email.orEmpty(),
-                            displayName = displayName
+                            displayName = displayName,
+                            phoneNumber = user.phoneNumber.orEmpty()
                         )
                     )
                     val tenantSwitcherViewModel: TenantSwitcherViewModel = viewModel(
@@ -325,10 +352,20 @@ private fun SentinelSafeRoot(
 
                     val gateState by workspaceViewModel.gateState.collectAsStateWithLifecycle()
                     val isBusy by workspaceViewModel.isBusy.collectAsStateWithLifecycle()
+                    val accessApprovalAlert by workspaceViewModel.accessApprovalAlert.collectAsStateWithLifecycle()
 
                     when (val gate = gateState) {
                         WorkspaceGateState.Loading -> {
                             SentinelLoadingSurface("Loading your site workspace...")
+                        }
+                        is WorkspaceGateState.NeedsProfileDetails -> {
+                            TeammateProfileSetupScreen(
+                                viewModel = workspaceViewModel,
+                                defaultName = gate.defaultName,
+                                defaultEmail = gate.defaultEmail,
+                                defaultPhone = gate.defaultPhone,
+                                onSignOut = performSignOut
+                            )
                         }
                         is WorkspaceGateState.NoWorkspace -> {
                             WorkspaceOnboardingScreen(
@@ -379,6 +416,43 @@ private fun SentinelSafeRoot(
                                 onSignOut = performSignOut
                             )
                         }
+                    }
+
+                    accessApprovalAlert?.let { alert ->
+                        AlertDialog(
+                            onDismissRequest = { workspaceViewModel.dismissAccessApprovalAlert() },
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Filled.VerifiedUser,
+                                    contentDescription = "Access Approved",
+                                    tint = SentinelColors.current.emeraldHeader,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            },
+                            title = {
+                                Text(
+                                    text = alert.title,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = alert.message,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = { workspaceViewModel.dismissAccessApprovalAlert() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SentinelColors.current.emeraldHeader
+                                    ),
+                                    modifier = Modifier.testTag("access_approved_ok_button")
+                                ) {
+                                    Text("Continue", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -492,9 +566,10 @@ private fun SentinelSafeWorkspaceShell(
                 submittedByName = workspaceContext.submittedByName
             )
         )
+        val isEffectiveSuperAdmin = workspaceViewModel.isSuperAdmin || isPlatformSuperAdmin
         val dailyOpsViewModel: DailyOperationsViewModel = viewModel(
-            key = "daily_ops_$vmKey",
-            factory = remember(vmKey) {
+            key = "daily_ops_${vmKey}_$isEffectiveSuperAdmin",
+            factory = remember(vmKey, isEffectiveSuperAdmin) {
                 object : ViewModelProvider.Factory {
                     @Suppress("UNCHECKED_CAST")
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -504,6 +579,7 @@ private fun SentinelSafeWorkspaceShell(
                             currentUid = currentUid,
                             submittedByName = workspaceContext.submittedByName,
                             isManager = latestContextRef.value.isManager,
+                            isSuperAdmin = isEffectiveSuperAdmin,
                             baselineProvider = {
                                 val ws = latestContextRef.value.workspace
                                 ManpowerOpeningBaseline(
@@ -514,6 +590,25 @@ private fun SentinelSafeWorkspaceShell(
                                 )
                             },
                             siteProfileProvider = { latestContextRef.value.workspace.toSiteProfile() }
+                        ) as T
+                    }
+                }
+            }
+        )
+        val tataQrCodeViewModel: TataQrCodeViewModel = viewModel(
+            key = "tata_qr_$vmKey",
+            factory = remember(vmKey) {
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        return TataQrCodeViewModel(
+                            appContext = application,
+                            workspaceId = workspaceContext.workspaceId,
+                            submittedByName = workspaceContext.submittedByName,
+                            repository = TataQrCodeRepository(
+                                db = FirestoreInstanceProvider.get(application),
+                                auth = FirebaseAuth.getInstance()
+                            )
                         ) as T
                     }
                 }
@@ -579,6 +674,15 @@ private fun SentinelSafeWorkspaceShell(
                 uploadedByName = workspaceContext.submittedByName
             )
         )
+        val icleanDocsViewModel: IcleanEhsDocumentsViewModel = viewModel(
+            key = "iclean_docs_$vmKey",
+            factory = IcleanEhsDocumentsViewModel.Factory(
+                application = application,
+                workspaceId = workspaceContext.workspaceId,
+                uid = currentUid,
+                uploadedByName = workspaceContext.submittedByName
+            )
+        )
         val appUpdateViewModel: AppUpdateViewModel = viewModel(
             key = "app_update_$vmKey",
             factory = AppUpdateViewModel.Factory(
@@ -606,7 +710,6 @@ private fun SentinelSafeWorkspaceShell(
 
         var currentRoute by rememberSaveable { mutableStateOf(SentinelRoute.DASHBOARD) }
         var showNotificationsSheet by remember { mutableStateOf(false) }
-        var showSosDialog by remember { mutableStateOf(false) }
         val dismissedAssistantRoutes = remember { mutableStateMapOf<SentinelRoute, Boolean>() }
         var hiraUploadTrigger by remember { mutableIntStateOf(0) }
         var activeActionRequest by remember { mutableStateOf<AssistantActionRequest?>(null) }
@@ -621,6 +724,17 @@ private fun SentinelSafeWorkspaceShell(
                     !BiometricLockManager.hasShownSetupPrompt(activity, currentUid)
             )
         }
+
+        // Dynamic HSE pop-ups: Daily Safety Tip & Pre-Shift PPE Quick-Check + Celebration Burst
+        var ppeConfirmedToday by remember(currentUid) {
+            mutableStateOf(DailyPpePrefs.isPpeConfirmedToday(context, currentUid))
+        }
+        var showDailyPpeDialog by remember(currentUid) {
+            mutableStateOf(
+                !showBiometricSetupPrompt && DailyPpePrefs.shouldAutoPromptToday(context, currentUid)
+            )
+        }
+        var celebrationEvent by remember { mutableStateOf<CelebrationEvent?>(null) }
 
         // Observe live counts & records for Dashboard, Drawer & Context-Aware EHS Assistant
         val notifications by notificationViewModel.notifications.collectAsStateWithLifecycle()
@@ -642,6 +756,24 @@ private fun SentinelSafeWorkspaceShell(
         val ppeSummaries by certificateViewModel.ppeSummaries.collectAsStateWithLifecycle()
         val managerRequests by workspaceViewModel.allManagerRequests.collectAsStateWithLifecycle()
         val siteReferences by siteReferenceViewModel.documents.collectAsStateWithLifecycle()
+        val icleanDocs by icleanDocsViewModel.documents.collectAsStateWithLifecycle()
+
+        // Trigger joyful celebration burst when a teammate closes an open safety observation
+        val closedObservationsCount = remember(observations) {
+            observations.count { it.statusEnum == ObservationStatus.CLOSED }
+        }
+        var prevClosedObsCount by remember(vmKey) { mutableIntStateOf(-1) }
+        LaunchedEffect(closedObservationsCount) {
+            if (prevClosedObsCount >= 0 && closedObservationsCount > prevClosedObsCount) {
+                celebrationEvent = CelebrationEvent(
+                    title = "Hazard Closed!",
+                    subtitle = "Zero-harm corrective action verified and synced live."
+                )
+            }
+            if (observations.isNotEmpty() || prevClosedObsCount >= 0) {
+                prevClosedObsCount = closedObservationsCount
+            }
+        }
 
         // Live orphan guard: drop any activity notification whose underlying record was deleted
         val liveNotifications = remember(
@@ -658,7 +790,8 @@ private fun SentinelSafeWorkspaceShell(
             capas,
             firstAids,
             allCertificates,
-            siteReferences
+            siteReferences,
+            icleanDocs
         ) {
             val obsIds = observations.map { it.id }.toSet()
             val gpIds = goodPractices.map { it.id }.toSet()
@@ -673,6 +806,7 @@ private fun SentinelSafeWorkspaceShell(
             val firstAidIds = firstAids.map { it.id }.toSet()
             val certIds = allCertificates.map { it.id }.toSet()
             val refIds = siteReferences.map { it.id }.toSet()
+            val icleanDocIds = icleanDocs.map { it.id }.toSet()
 
             notifications.filter { item ->
                 if (item.moduleEnum == NotificationModuleKey.ORG_CHART) return@filter false
@@ -693,6 +827,7 @@ private fun SentinelSafeWorkspaceShell(
                     NotificationModuleKey.CERTIFICATE -> rid in certIds
                     NotificationModuleKey.ORG_CHART -> false
                     NotificationModuleKey.SITE_REFERENCE -> rid in refIds
+                    NotificationModuleKey.ICLEAN_DOCS -> rid in icleanDocIds
                     NotificationModuleKey.SAFETY_LIBRARY,
                     NotificationModuleKey.WORKSPACE -> true
                 }
@@ -723,6 +858,37 @@ private fun SentinelSafeWorkspaceShell(
         val todayIso = remember { todayIsoDate() }
         val todayManpowerLogged = remember(manpowerRows, todayIso) {
             manpowerRows.any { it.log.dateIso == todayIso }
+        }
+        val overdueObservationsCount = remember(observations, todayIso) {
+            observations.count {
+                it.statusEnum != ObservationStatus.CLOSED &&
+                    it.complianceDate.isNotBlank() &&
+                    it.complianceDate < todayIso
+            }
+        }
+        var showThemePickerDialog by remember { mutableStateOf(false) }
+
+        LaunchedEffect(
+            openObservationsCount,
+            overdueObservationsCount,
+            certSummary.expiredDocuments,
+            certSummary.expiringSoonDocuments,
+            openCapaCount,
+            workspaceContext.workspace.siteName,
+            workspaceContext.workspace.companyName
+        ) {
+            EhsAlarmController.updateOverdueSnapshot(
+                context = activity,
+                snapshot = OverdueEhsSnapshot(
+                    openObservations = openObservationsCount,
+                    highRiskOpen = overdueObservationsCount,
+                    overdueTpiCount = certSummary.expiredDocuments + certSummary.expiringSoonDocuments,
+                    expiringPermitsCount = openCapaCount,
+                    siteName = workspaceContext.workspace.siteName.ifBlank {
+                        workspaceContext.workspace.companyName
+                    }
+                )
+            )
         }
 
         val needsDashboardHub = currentRoute == SentinelRoute.DASHBOARD || isInPipMode
@@ -864,11 +1030,11 @@ private fun SentinelSafeWorkspaceShell(
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
                     ) {
-                        // Branded Site Drawer Header
+                        // Deep Emerald Gradient Site Drawer Header
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(colors.emeraldHeader)
+                                .background(HseHeroGradients.deepEmeraldVertical)
                                 .padding(horizontal = 18.dp, vertical = 20.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -927,6 +1093,51 @@ private fun SentinelSafeWorkspaceShell(
                                     )
                                 }
                             }
+                            // Active Dynamic EHS Theme Quick Pill
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showThemePickerDialog = true }
+                                    .testTag("drawer_theme_studio_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Palette,
+                                            contentDescription = "Switch EHS Theme",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = colors.activePreset.displayName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "Theme",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(Modifier.height(10.dp))
@@ -965,6 +1176,160 @@ private fun SentinelSafeWorkspaceShell(
                         Spacer(Modifier.height(8.dp))
 
                         val q = drawerSearchQuery.trim().lowercase()
+
+                        val matchesIcleanDocs = q.isEmpty() ||
+                            "iclean ehs documents pdf excel images docx".contains(q)
+
+                        // Highlighted Featured Sidebar Card: ICLEAN EHS DOCUMENTS
+                        if (matchesIcleanDocs) {
+                            val isIcleanSelected = currentRoute == SentinelRoute.ICLEAN_EHS_DOCUMENTS
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                shadowElevation = if (isIcleanSelected) 6.dp else 3.dp,
+                                border = BorderStroke(
+                                    width = if (isIcleanSelected) 2.dp else 1.2.dp,
+                                    color = if (isIcleanSelected) Color(0xFFFBBF24) else Color(0xFFF59E0B).copy(alpha = 0.65f)
+                                ),
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { navigateTo(SentinelRoute.ICLEAN_EHS_DOCUMENTS) }
+                                    .testTag("drawer_iclean_ehs_documents")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(HseHeroGradients.sidebarHighlightCard)
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.FolderShared,
+                                                contentDescription = "ICLEAN EHS DOCUMENTS",
+                                                tint = Color(0xFFFBBF24),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "ICLEAN EHS DOCUMENTS",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "PDF · Excel · Images · DOCX",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFA7F3D0),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFFF59E0B)
+                                    ) {
+                                        Text(
+                                            text = if (icleanDocs.isNotEmpty()) "${icleanDocs.size}" else "TEAM",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF042F2E),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                        }
+
+                        // Highlighted Sidebar Card: EHS Team Contacts (Synced Roster + WhatsApp & Call)
+                        val approvedContactsCount = remember(workspaceContext.teamMembers) {
+                            workspaceContext.teamMembers.count { it.statusEnum == MemberStatus.APPROVED }
+                        }
+                        val matchesTeamContacts = q.isEmpty() ||
+                            "ehs team contacts whatsapp call phone directory roster mobile".contains(q)
+                        if (matchesTeamContacts) {
+                            val isContactsSelected = currentRoute == SentinelRoute.EHS_TEAM_CONTACTS
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isContactsSelected) colors.emeraldSoft else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    width = if (isContactsSelected) 1.8.dp else 1.dp,
+                                    color = if (isContactsSelected) colors.emeraldHeader else colors.emeraldHeader.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 3.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { navigateTo(SentinelRoute.EHS_TEAM_CONTACTS) }
+                                    .testTag("drawer_ehs_team_contacts")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.emeraldSoft,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Contacts,
+                                                contentDescription = "EHS Team Contacts",
+                                                tint = colors.emeraldHeader,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "EHS Team Contacts",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.emeraldHeader,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "WhatsApp · Call · Synced Team",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFFDCFCE7)
+                                    ) {
+                                        Text(
+                                            text = "$approvedContactsCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF15803D),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                        }
 
                         val drawerItems = remember(
                             siteReferences.size,
@@ -1174,28 +1539,6 @@ private fun SentinelSafeWorkspaceShell(
                                     )
                                 }
                             }
-                            // One-Tap Emergency SOS Pill
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 56.dp, height = 48.dp)
-                                    .clickable { showSosDialog = true }
-                                    .testTag("top_bar_sos_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = colors.openRed,
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
-                                ) {
-                                    Text(
-                                        text = "SOS",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
                             IconButton(
                                 onClick = { showNotificationsSheet = true },
                                 modifier = Modifier.testTag("notifications_bell_button")
@@ -1312,7 +1655,10 @@ private fun SentinelSafeWorkspaceShell(
                                         checklists,
                                         nearMisses,
                                         capas,
-                                        firstAids
+                                        firstAids,
+                                        workspaceContext.approvedMembers,
+                                        goodPractices,
+                                        icleanDocs
                                     ) {
                                         com.example.data.analytics.WeeklyTrendSourceData(
                                             observations = observations,
@@ -1322,7 +1668,13 @@ private fun SentinelSafeWorkspaceShell(
                                             tbtAndChecklistDates = tbts.map { it.date } + checklists.map { it.date },
                                             nearMisses = nearMisses,
                                             capas = capas,
-                                            firstAids = firstAids
+                                            firstAids = firstAids,
+                                            teamMembers = workspaceContext.approvedMembers,
+                                            goodPractices = goodPractices,
+                                            permits = permits,
+                                            tbts = tbts,
+                                            checklists = checklists,
+                                            icleanDocs = icleanDocs
                                         )
                                     }
                                     DashboardScreen(
@@ -1341,14 +1693,36 @@ private fun SentinelSafeWorkspaceShell(
                                         recentNotifications = liveNotifications,
                                         pendingTeamCount = totalPendingApprovals,
                                         siteReferenceCount = siteReferences.size,
+                                        icleanDocsCount = icleanDocs.size,
                                         todayManpowerLogged = todayManpowerLogged,
+                                        ppeConfirmedToday = ppeConfirmedToday,
                                         assistantHubState = dashboardHubState,
                                         weeklyTrendData = weeklyTrendData,
+                                        tataQrCodeViewModel = tataQrCodeViewModel,
                                         onAssistantAction = dispatchAction,
+                                        onOpenDailyPpeCheck = { showDailyPpeDialog = true },
                                         onClearActivityFeed = {
                                             notificationViewModel.clearFeed(workspaceContext.isManager)
                                         },
                                         onNavigate = { currentRoute = it }
+                                    )
+                                }
+                                SentinelRoute.ICLEAN_EHS_DOCUMENTS -> {
+                                    val canDeleteDocs = workspaceContext.isManager ||
+                                        workspaceViewModel.isSuperAdmin ||
+                                        isPlatformSuperAdmin
+                                    val canUploadDocs = !(activeTenantContext?.isReadOnly == true)
+                                    IcleanEhsDocumentsScreen(
+                                        viewModel = icleanDocsViewModel,
+                                        canDeleteAsAdmin = canDeleteDocs,
+                                        canUpload = canUploadDocs,
+                                        onDocumentShared = { sharedTitle ->
+                                            celebrationEvent = CelebrationEvent(
+                                                title = "Shared with Your Team!",
+                                                subtitle = "\"$sharedTitle\" is now live for all logged-in teammates."
+                                            )
+                                        },
+                                        onBack = { currentRoute = SentinelRoute.DASHBOARD }
                                     )
                                 }
                                 SentinelRoute.OBSERVATIONS -> {
@@ -1388,6 +1762,7 @@ private fun SentinelSafeWorkspaceShell(
                                         viewModel = dailyOpsViewModel,
                                         currentUid = currentUid,
                                         isManager = workspaceContext.isManager,
+                                        isSuperAdmin = isEffectiveSuperAdmin,
                                         initialTab = 0,
                                         actionRequest = activeActionRequest?.takeIf { it.route == SentinelRoute.DAILY_MANPOWER }
                                     )
@@ -1397,6 +1772,7 @@ private fun SentinelSafeWorkspaceShell(
                                         viewModel = dailyOpsViewModel,
                                         currentUid = currentUid,
                                         isManager = workspaceContext.isManager,
+                                        isSuperAdmin = isEffectiveSuperAdmin,
                                         initialTab = 1,
                                         actionRequest = activeActionRequest?.takeIf { it.route == SentinelRoute.DAILY_PERMITS }
                                     )
@@ -1448,6 +1824,13 @@ private fun SentinelSafeWorkspaceShell(
                                         permitAndKyViewModel = permitAndKyViewModel,
                                         dailyOpsViewModel = dailyOpsViewModel,
                                         incidentViewModel = incidentViewModel,
+                                        onBack = { currentRoute = SentinelRoute.DASHBOARD }
+                                    )
+                                }
+                                SentinelRoute.EHS_TEAM_CONTACTS -> {
+                                    EhsTeamContactsScreen(
+                                        workspaceContext = workspaceContext,
+                                        onEditMyDetails = { currentRoute = SentinelRoute.SITE_PROFILE },
                                         onBack = { currentRoute = SentinelRoute.DASHBOARD }
                                     )
                                 }
@@ -1533,6 +1916,12 @@ private fun SentinelSafeWorkspaceShell(
             )
         }
 
+        if (showThemePickerDialog) {
+            EhsThemePickerDialog(
+                onDismiss = { showThemePickerDialog = false }
+            )
+        }
+
         if (showNotificationsSheet) {
             NotificationCenterSheet(
                 notifications = liveNotifications,
@@ -1548,14 +1937,6 @@ private fun SentinelSafeWorkspaceShell(
                     notificationViewModel.markAllRead()
                     currentRoute = notif.moduleEnum.toSentinelRoute()
                 }
-            )
-        }
-
-        if (showSosDialog) {
-            EmergencySosDialog(
-                onOpenFirstAid = { currentRoute = SentinelRoute.FIRST_AID },
-                onOpenNearMiss = { currentRoute = SentinelRoute.NEAR_MISS_CAPA },
-                onDismiss = { showSosDialog = false }
             )
         }
 
@@ -1613,6 +1994,30 @@ private fun SentinelSafeWorkspaceShell(
                 }
             )
         }
+        if (showDailyPpeDialog && !showBiometricSetupPrompt) {
+            DailyHseTipAndPpeDialog(
+                userName = workspaceContext.submittedByName,
+                onConfirmPpeReady = {
+                    DailyPpePrefs.markPromptHandledToday(context, currentUid, confirmed = true)
+                    ppeConfirmedToday = true
+                    showDailyPpeDialog = false
+                    celebrationEvent = CelebrationEvent(
+                        title = "Shift PPE Verified!",
+                        subtitle = "Zero-harm readiness confirmed for today's shift."
+                    )
+                },
+                onDismiss = {
+                    DailyPpePrefs.markPromptHandledToday(context, currentUid, confirmed = false)
+                    showDailyPpeDialog = false
+                }
+            )
+        }
+
+        HseCelebrationOverlay(
+            event = celebrationEvent,
+            onDismiss = { celebrationEvent = null }
+        )
+
         if (appUpdateState.isMandatoryUpdate && !workspaceViewModel.isSuperAdmin) {
             MandatoryUpdateGateDialog(
                 state = appUpdateState,

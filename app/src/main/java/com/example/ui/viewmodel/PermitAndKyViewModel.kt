@@ -145,6 +145,84 @@ class PermitAndKyViewModel(
         }
     }
 
+    fun updateTbtOrChecklist(
+        module: PermitModuleType,
+        recordId: String,
+        customSerial: String,
+        date: String,
+        description: String,
+        location: String,
+        keptPhotoIds: List<String>,
+        newPhotos: List<EncodedPhoto>,
+        onSaved: () -> Unit
+    ) {
+        if (description.isBlank() || location.isBlank()) {
+            _message.value = "Description and Location are required."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = permitRepo.updateTbtOrChecklist(
+                module = module,
+                recordId = recordId,
+                workspaceId = workspaceId,
+                actorUid = currentUid,
+                actorName = submittedByName,
+                customSerial = customSerial,
+                date = date,
+                description = description,
+                location = location,
+                keptPhotoIds = keptPhotoIds,
+                newPhotos = newPhotos
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _message.value = "${module.displayTitle} updated."
+                onSaved()
+            }.onFailure { _message.value = it.message ?: "Failed to update record." }
+        }
+    }
+
+    fun updatePermit(
+        recordId: String,
+        customSerial: String,
+        permitRequester: String,
+        permitIssued: String,
+        verifiedByEhs: String,
+        location: String,
+        date: String,
+        keptPhotoIds: List<String>,
+        newPhotos: List<EncodedPhoto>,
+        onSaved: () -> Unit
+    ) {
+        if (permitRequester.isBlank() || permitIssued.isBlank() || verifiedByEhs.isBlank() || location.isBlank()) {
+            _message.value = "Requester, Issuer, EHS Verifier, and Location are required."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = permitRepo.updatePermit(
+                recordId = recordId,
+                workspaceId = workspaceId,
+                actorUid = currentUid,
+                actorName = submittedByName,
+                customSerial = customSerial,
+                permitRequester = permitRequester,
+                permitIssued = permitIssued,
+                verifiedByEhs = verifiedByEhs,
+                location = location,
+                date = date,
+                keptPhotoIds = keptPhotoIds,
+                newPhotos = newPhotos
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _message.value = "Work Permit updated."
+                onSaved()
+            }.onFailure { _message.value = it.message ?: "Failed to update permit." }
+        }
+    }
+
     fun deletePermitModuleRecord(module: PermitModuleType, id: String) {
         viewModelScope.launch {
             _isBusy.value = true

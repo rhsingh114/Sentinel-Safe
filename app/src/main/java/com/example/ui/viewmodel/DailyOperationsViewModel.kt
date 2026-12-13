@@ -9,6 +9,8 @@ import com.example.data.dailyops.DailyManpowerLog
 import com.example.data.dailyops.DailyManpowerRow
 import com.example.data.dailyops.DailyOperationsExporter
 import com.example.data.dailyops.DailyOperationsRepository
+import com.example.data.dailyops.DailyPermitCategoryPrefs
+import com.example.data.dailyops.DailyPermitCustomConfig
 import com.example.data.dailyops.DailyPermitLog
 import com.example.data.dailyops.ManpowerOpeningBaseline
 import com.example.data.export.DocumentSaveHelper
@@ -27,6 +29,7 @@ class DailyOperationsViewModel(
     private val currentUid: String,
     private val submittedByName: String,
     private val isManager: Boolean,
+    val isSuperAdmin: Boolean,
     private val baselineProvider: () -> ManpowerOpeningBaseline,
     private val siteProfileProvider: () -> SiteProfile?
 ) : AndroidViewModel(application) {
@@ -60,6 +63,21 @@ class DailyOperationsViewModel(
         _message.value = null
     }
 
+    fun loadPermitCategoryTemplate(): DailyPermitCustomConfig {
+        val saved = DailyPermitCategoryPrefs.loadTemplate(getApplication(), workspaceId)
+        if (saved.hasCustomizations) return saved
+        val latestFromCloud = dailyPermitLogs.value
+            .firstOrNull { it.customCategoriesJson.isNotBlank() }
+            ?.parsedCustomConfig
+        return latestFromCloud?.copy(
+            extraCategories = latestFromCloud.extraCategories.map { it.copy(dayCount = 0, nightCount = 0) }
+        ) ?: DailyPermitCustomConfig()
+    }
+
+    fun savePermitCategoryTemplate(config: DailyPermitCustomConfig) {
+        DailyPermitCategoryPrefs.saveTemplate(getApplication(), workspaceId, config)
+    }
+
     fun saveManpower(
         dateIso: String,
         dayStaff: Int,
@@ -72,6 +90,10 @@ class DailyOperationsViewModel(
         auditReason: String = "",
         onSaved: () -> Unit
     ) {
+        if (!isSuperAdmin) {
+            _message.value = "Only Super Admin can update Daily Manpower & Permit Summary."
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             val res = repo.saveManpowerLog(
@@ -100,8 +122,8 @@ class DailyOperationsViewModel(
     }
 
     fun deleteManpower(docId: String) {
-        if (!isManager) {
-            _message.value = "Only managers can delete daily logs."
+        if (!isSuperAdmin) {
+            _message.value = "Only Super Admin can delete Daily Manpower logs."
             return
         }
         viewModelScope.launch {
@@ -129,9 +151,14 @@ class DailyOperationsViewModel(
         nightHeight: Int,
         nightOtherPermits: Int,
         remarks: String,
+        customCategoriesJson: String = "",
         auditReason: String = "",
         onSaved: () -> Unit
     ) {
+        if (!isSuperAdmin) {
+            _message.value = "Only Super Admin can update Daily Manpower & Permit Summary."
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             val nextSerial = (dailyPermitLogs.value.maxOfOrNull { it.serialNumber } ?: 0) + 1
@@ -153,6 +180,7 @@ class DailyOperationsViewModel(
                 nightHeight = nightHeight,
                 nightOtherPermits = nightOtherPermits,
                 remarks = remarks,
+                customCategoriesJson = customCategoriesJson,
                 auditReason = auditReason
             )
             _isBusy.value = false
@@ -167,8 +195,8 @@ class DailyOperationsViewModel(
     }
 
     fun deleteDailyPermit(docId: String) {
-        if (!isManager) {
-            _message.value = "Only managers can delete daily logs."
+        if (!isSuperAdmin) {
+            _message.value = "Only Super Admin can delete Daily Permit logs."
             return
         }
         viewModelScope.launch {

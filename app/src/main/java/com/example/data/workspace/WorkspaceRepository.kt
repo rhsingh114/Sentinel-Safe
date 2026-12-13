@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.firestore.FirestoreInstanceProvider
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -15,6 +16,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 import java.util.UUID
 
 class WorkspaceRepository(context: Context) {
@@ -25,6 +27,7 @@ class WorkspaceRepository(context: Context) {
     private val pointersCol = db.collection("userMemberships")
     private val managerRequestsCol = db.collection("managerAccessRequests")
     private val preApprovalsCol = db.collection("workspacePreApprovals")
+    private val userProfilesCol = db.collection("userProfiles")
 
     /**
      * Server-confirmed listener for the signed-in user's workspace pointer.
@@ -64,6 +67,159 @@ class WorkspaceRepository(context: Context) {
                 trySend(pointer)
             }
         awaitClose { reg.remove() }
+    }
+
+    fun observeUserProfile(uid: String): Flow<UserProfile?> = callbackFlow {
+        if (uid.isBlank()) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        var emittedInitial = false
+        val reg: ListenerRegistration = userProfilesCol.document(uid)
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.GET, "userProfiles/$uid")
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                if (snap == null) {
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                if (!snap.exists() && snap.metadata.isFromCache && !emittedInitial) {
+                    return@addSnapshotListener
+                }
+                emittedInitial = true
+                val profile = if (snap.exists()) {
+                    snap.toObject(
+                        UserProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )?.copy(id = snap.id)
+                } else {
+                    null
+                }
+                trySend(profile)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun saveUserProfile(
+        uid: String,
+        fullName: String,
+        designation: String,
+        phoneNumber: String,
+        department: String,
+        employeeId: String,
+        email: String,
+        activeWorkspaceId: String? = null
+    ): Result<Unit> {
+        val cleanName = fullName.trim().take(150)
+        val cleanDesignation = designation.trim().take(120)
+        val cleanPhone = phoneNumber.trim().take(32)
+        val cleanDept = department.trim().take(150)
+        val cleanEmpId = employeeId.trim().take(64)
+        val cleanEmail = email.trim().take(200)
+        if (cleanName.isBlank() || cleanDesignation.isBlank() || cleanPhone.length < 6 ||
+            cleanDept.isBlank() || cleanEmpId.isBlank()
+        ) {
+            return Result.failure(IllegalArgumentException("Please fill in all required profile details."))
+        }
+        return try {
+            val docRef = userProfilesCol.document(uid)
+            val existing = runCatching { docRef.get(Source.DEFAULT).await() }.getOrNull()
+            if (existing != null && existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "fullName" to cleanName,
+                        "designation" to cleanDesignation,
+                        "phoneNumber" to cleanPhone,
+                        "department" to cleanDept,
+                        "employeeId" to cleanEmpId,
+                        "email" to cleanEmail,
+                        "profileCompleted" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    hashMapOf<String, Any>(
+                        "uid" to uid,
+                        "fullName" to cleanName,
+                        "designation" to cleanDesignation,
+                        "phoneNumber" to cleanPhone,
+                        "department" to cleanDept,
+                        "employeeId" to cleanEmpId,
+                        "email" to cleanEmail,
+                        "profileCompleted" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            val resolvedWorkspaceId = activeWorkspaceId?.takeIf { it.isNotBlank() }
+                ?: runCatching {
+                    pointersCol.document(uid).get(Source.DEFAULT).await()
+                        .getString("workspaceId")
+                        ?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+
+            if (!resolvedWorkspaceId.isNullOrBlank()) {
+                runCatching {
+                    val memberRef = workspacesCol.document(resolvedWorkspaceId)
+                        .collection("members")
+                        .document(uid)
+                    val memberSnap = memberRef.get(Source.DEFAULT).await()
+                    if (memberSnap.exists()) {
+                        memberRef.update(
+                            mapOf(
+                                "displayName" to cleanName,
+                                "designation" to cleanDesignation,
+                                "phoneNumber" to cleanPhone,
+                                "department" to cleanDept,
+                                "employeeId" to cleanEmpId,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.WRITE, "userProfiles/$uid"))
+        }
+    }
+
+    suspend fun syncMemberContactDetails(
+        workspaceId: String,
+        uid: String,
+        profile: UserProfile
+    ): Result<Unit> {
+        if (workspaceId.isBlank() || uid.isBlank() || !profile.isComplete) return Result.success(Unit)
+        return try {
+            workspacesCol.document(workspaceId)
+                .collection("members")
+                .document(uid)
+                .update(
+                    mapOf(
+                        "displayName" to profile.fullName.trim().take(150),
+                        "designation" to profile.designation.trim().take(120),
+                        "phoneNumber" to profile.phoneNumber.trim().take(32),
+                        "department" to profile.department.trim().take(150),
+                        "employeeId" to profile.employeeId.trim().take(64),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.UPDATE, "workspaces/$workspaceId/members/$uid"))
+        }
     }
 
     fun observeWorkspace(workspaceId: String): Flow<WorkspaceInfo?> = callbackFlow {
@@ -207,7 +363,8 @@ class WorkspaceRepository(context: Context) {
         companyName: String,
         siteName: String,
         siteLocation: String,
-        logoBase64: String?
+        logoBase64: String?,
+        userProfile: UserProfile? = null
     ): Result<WorkspaceInfo> {
         return try {
             val wsId = "ws_${UUID.randomUUID().toString().replace("-", "").take(14)}"
@@ -215,7 +372,8 @@ class WorkspaceRepository(context: Context) {
             val cleanCompany = companyName.trim().take(200)
             val cleanSite = siteName.trim().take(200)
             val cleanLocation = siteLocation.trim().take(200)
-            val cleanName = ownerDisplayName.trim().ifBlank { ownerEmail.substringBefore("@").ifBlank { "Safety Manager" } }.take(150)
+            val cleanName = userProfile?.fullName?.trim()?.ifBlank { null }
+                ?: ownerDisplayName.trim().ifBlank { ownerEmail.substringBefore("@").ifBlank { "Safety Manager" } }.take(150)
 
             val wsData = hashMapOf<String, Any?>(
                 "ownerUid" to ownerUid,
@@ -238,11 +396,15 @@ class WorkspaceRepository(context: Context) {
                 "uid" to ownerUid,
                 "workspaceId" to wsId,
                 "email" to ownerEmail.trim().take(200),
-                "displayName" to cleanName,
+                "displayName" to cleanName.take(150),
                 "role" to WorkspaceRole.SUPERUSER.storageValue,
                 "status" to MemberStatus.APPROVED.storageValue,
                 "approvedByUid" to ownerUid,
                 "profilePhotoBase64" to null,
+                "designation" to (userProfile?.designation?.trim().orEmpty().take(120)),
+                "phoneNumber" to (userProfile?.phoneNumber?.trim().orEmpty().take(32)),
+                "department" to (userProfile?.department?.trim().orEmpty().take(150)),
+                "employeeId" to (userProfile?.employeeId?.trim().orEmpty().take(64)),
                 "requestedAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -318,10 +480,12 @@ class WorkspaceRepository(context: Context) {
         invite: WorkspaceInvitePreview,
         uid: String,
         email: String,
-        displayName: String
+        displayName: String,
+        userProfile: UserProfile? = null
     ): Result<Boolean> {
         return try {
-            val cleanName = displayName.trim().ifBlank { email.substringBefore("@").ifBlank { "Safety Officer" } }.take(150)
+            val cleanName = userProfile?.fullName?.trim()?.ifBlank { null }
+                ?: displayName.trim().ifBlank { email.substringBefore("@").ifBlank { "Team Member" } }.take(150)
             val autoApproved = invite.autoApprove
             val targetStatus = if (autoApproved) MemberStatus.APPROVED else MemberStatus.PENDING
             val approverUid = if (autoApproved) "AUTO_INVITE" else ""
@@ -331,11 +495,15 @@ class WorkspaceRepository(context: Context) {
                 "uid" to uid,
                 "workspaceId" to invite.workspaceId,
                 "email" to email.trim().take(200),
-                "displayName" to cleanName,
+                "displayName" to cleanName.take(150),
                 "role" to WorkspaceRole.OFFICER.storageValue,
                 "status" to targetStatus.storageValue,
                 "approvedByUid" to approverUid,
                 "profilePhotoBase64" to null,
+                "designation" to (userProfile?.designation?.trim().orEmpty().take(120)),
+                "phoneNumber" to (userProfile?.phoneNumber?.trim().orEmpty().take(32)),
+                "department" to (userProfile?.department?.trim().orEmpty().take(150)),
+                "employeeId" to (userProfile?.employeeId?.trim().orEmpty().take(64)),
                 "requestedAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -359,12 +527,13 @@ class WorkspaceRepository(context: Context) {
 
     /**
      * Zoho-style instant auto-approval check: looks up workspacePreApprovals/{normalizedEmail}
-     * and, if active, automatically enrolls the signed-in user as APPROVED with the pre-assigned role.
+     * and, if active, automatically enrolls the signed-in user as APPROVED.
      */
     suspend fun checkAndApplyPreApproval(
         uid: String,
         email: String,
-        displayName: String
+        displayName: String,
+        userProfile: UserProfile? = null
     ): Result<WorkspacePreApproval?> {
         val emailKey = EmailKeyNormalizer.normalize(email)
         if (!EmailKeyNormalizer.isValid(emailKey) || uid.isBlank()) {
@@ -384,20 +553,25 @@ class WorkspaceRepository(context: Context) {
                 return Result.success(null)
             }
 
-            val cleanName = displayName.trim()
-                .ifBlank { preApproval.displayName.trim() }
-                .ifBlank { emailKey.substringBefore("@") }
-                .take(150)
+            val cleanName = userProfile?.fullName?.trim()?.ifBlank { null }
+                ?: displayName.trim()
+                    .ifBlank { preApproval.displayName.trim() }
+                    .ifBlank { emailKey.substringBefore("@") }
+                    .take(150)
 
             val memberData = hashMapOf<String, Any?>(
                 "uid" to uid,
                 "workspaceId" to preApproval.workspaceId,
                 "email" to emailKey,
-                "displayName" to cleanName,
+                "displayName" to cleanName.take(150),
                 "role" to preApproval.assignedRole,
                 "status" to MemberStatus.APPROVED.storageValue,
                 "approvedByUid" to preApproval.createdByUid,
                 "profilePhotoBase64" to null,
+                "designation" to (userProfile?.designation?.trim().orEmpty().take(120)),
+                "phoneNumber" to (userProfile?.phoneNumber?.trim().orEmpty().take(32)),
+                "department" to (userProfile?.department?.trim().orEmpty().take(150)),
+                "employeeId" to (userProfile?.employeeId?.trim().orEmpty().take(64)),
                 "requestedAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -675,6 +849,32 @@ class WorkspaceRepository(context: Context) {
         }
     }
 
+    suspend fun updatePcPortalUrl(
+        workspaceId: String,
+        rawUrl: String
+    ): Result<String> {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isNotEmpty() && !trimmed.startsWith("https://", ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("PC Portal URL must start with https://"))
+        }
+        if (trimmed.length > 500) {
+            return Result.failure(IllegalArgumentException("PC Portal URL must be 500 characters or fewer."))
+        }
+        return try {
+            workspacesCol.document(workspaceId).update(
+                mapOf(
+                    "pcPortalUrl" to trimmed,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(trimmed)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.UPDATE, "workspaces/$workspaceId"))
+        }
+    }
+
     suspend fun rotateInviteCode(workspace: WorkspaceInfo, managerUid: String): Result<String> {
         return try {
             val newCode = InviteCodeGenerator.generate(6)
@@ -713,6 +913,7 @@ class WorkspaceRepository(context: Context) {
     suspend fun submitManagerAccessRequest(
         uid: String,
         email: String,
+        phoneNumber: String,
         displayName: String,
         companyName: String,
         siteName: String,
@@ -721,18 +922,24 @@ class WorkspaceRepository(context: Context) {
         isResubmission: Boolean
     ): Result<Unit> {
         return try {
-            val cleanName = displayName.trim().ifBlank { email.substringBefore("@").ifBlank { "Safety Manager" } }.take(150)
+            val cleanName = displayName.trim()
+                .ifBlank { email.substringBefore("@").ifBlank { phoneNumber.ifBlank { "Safety Manager" } } }
+                .take(150)
+            val expiresAtTs = Timestamp(Date(System.currentTimeMillis() + ManagerAccessRequest.REQUEST_VALIDITY_MS))
             if (isResubmission) {
                 managerRequestsCol.document(uid).update(
                     mapOf(
                         "displayName" to cleanName,
                         "email" to email.trim().take(200),
+                        "phoneNumber" to phoneNumber.trim().take(32),
                         "companyName" to companyName.trim().take(200),
                         "siteName" to siteName.trim().take(200),
                         "siteLocation" to siteLocation.trim().take(200),
                         "reason" to reason.trim().take(500),
                         "status" to ManagerRequestStatus.PENDING.storageValue,
                         "reviewedByEmail" to "",
+                        "expiresAt" to expiresAtTs,
+                        "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -740,6 +947,7 @@ class WorkspaceRepository(context: Context) {
                 val payload = hashMapOf<String, Any>(
                     "uid" to uid,
                     "email" to email.trim().take(200),
+                    "phoneNumber" to phoneNumber.trim().take(32),
                     "displayName" to cleanName,
                     "companyName" to companyName.trim().take(200),
                     "siteName" to siteName.trim().take(200),
@@ -747,6 +955,7 @@ class WorkspaceRepository(context: Context) {
                     "reason" to reason.trim().take(500),
                     "status" to ManagerRequestStatus.PENDING.storageValue,
                     "reviewedByEmail" to "",
+                    "expiresAt" to expiresAtTs,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -779,6 +988,18 @@ class WorkspaceRepository(context: Context) {
             throw ce
         } catch (e: Exception) {
             Result.failure(handleFirestoreError(e, OperationType.UPDATE, "managerAccessRequests/$targetUid"))
+        }
+    }
+
+    suspend fun deleteManagerAccessRequest(targetUid: String): Result<Unit> {
+        if (targetUid.isBlank()) return Result.success(Unit)
+        return try {
+            managerRequestsCol.document(targetUid).delete().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.DELETE, "managerAccessRequests/$targetUid"))
         }
     }
 }
